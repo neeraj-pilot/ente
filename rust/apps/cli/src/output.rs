@@ -13,6 +13,7 @@ use ente_location::{CityMatch, CountryGroup};
 use ente_photos::{
     collections::{Collection, Visibility},
     files::File,
+    location_tags::LocationTag,
     people::Person,
 };
 use serde::Serialize;
@@ -173,6 +174,30 @@ impl PersonView {
             id,
             name: person.name,
             hidden: person.hidden,
+            file_count,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocationTagView {
+    pub id: String,
+    pub name: String,
+    latitude: f64,
+    longitude: f64,
+    radius_km: f64,
+    pub file_count: usize,
+}
+
+impl LocationTagView {
+    pub fn new(id: String, tag: LocationTag, file_count: usize) -> Self {
+        Self {
+            id,
+            name: tag.name,
+            latitude: tag.center.latitude,
+            longitude: tag.center.longitude,
+            radius_km: tag.radius_km,
             file_count,
         }
     }
@@ -529,6 +554,29 @@ pub fn people(
                 escape_controls(&person.name),
                 person.file_count.to_string(),
                 if person.hidden { "yes" } else { "no" }.to_owned(),
+            ]
+        },
+    )
+}
+
+pub fn location_tags(
+    tags: impl Iterator<Item = LocationTagView>,
+    args: &ListArgs,
+    as_json: bool,
+) -> Result<()> {
+    list(
+        tags.map(Ok),
+        args,
+        as_json,
+        ["ID", "NAME", "FILES", "CENTER", "RADIUS"],
+        "No location tags.",
+        |tag| {
+            [
+                escape_controls(&tag.id),
+                escape_controls(&tag.name),
+                tag.file_count.to_string(),
+                format!("{},{}", tag.latitude, tag.longitude),
+                format!("{} km", tag.radius_km),
             ]
         },
     )

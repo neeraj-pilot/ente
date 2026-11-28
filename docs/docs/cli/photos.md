@@ -150,6 +150,17 @@ ente photos file list --near 48.8566,2.3522 --radius 10
 
 The first time you use places, the CLI downloads about 7 MB of location data from Ente (`assets.ente.com`) and keeps it in the CLI home, where all your accounts share it. After that, places work with `--offline`. The location data is adapted from [GeoNames](https://www.geonames.org/) and the European Commission Joint Research Centre's [GHS-UCDB R2024A](https://doi.org/10.2905/1a338be6-7eaf-480c-9664-3a8ade88cbcd), both under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), and from [Natural Earth](https://www.naturalearthdata.com/), which is in the public domain.
 
+## Find files by location tag
+
+```sh
+ente photos location-tag list
+ente photos file list --location-tag Home
+```
+
+`location-tag list` shows the location tags saved in Ente Photos with the number of files each one covers, most first. A tag covers the files whose location lies within its radius of its center, using the same check as the Ente apps and `--near`; files without a location are not counted. With `--album`, only files in that album count.
+
+`--location-tag` keeps the files covered by the tag with that ID or exact, case-sensitive name; when several tags share a name, the CLI lists the candidates and you pick an ID. It combines with the other filters.
+
 ## Find files by person
 
 ```sh
@@ -197,13 +208,14 @@ Lists return arrays and `view` returns one object. IDs are strings; timestamps a
 | `duplicate remove`         | `dryRun`, `groupIds`, `retainedIds`, `trashIds`, `reclaimableBytes` (total across selected groups). IDs are strings and byte counts are integers; `trashIds` contains planned removals in a dry run and completed removals otherwise.                                            |
 | `place list`               | `name`, `country`, `countryCode`, `latitude` and `longitude` (the city's position), `fileCount`                                                                                                                                                                                  |
 | `place list --countries`   | `name`, `code`, `fileCount`                                                                                                                                                                                                                                                      |
+| `location-tag list`        | `id`, `name`, `latitude` and `longitude` (the tag's center), `radiusKm`, `fileCount`                                                                                                                                                                                             |
 | `person list`              | `id`, `name`, `hidden` (boolean), `fileCount`                                                                                                                                                                                                                                    |
 | `usage`                    | `email`, `planExpiresAt`, `planActive`, `totalBytes`, `usedBytes`, `freeBytes`, `planBytes`, `bonusBytes`; nullable `files`, `family` (`usedBytes`, `storageBytes`, `members`: `email`, `status`, `admin`, `usedBytes`, `storageLimitBytes`)                                     |
 | `export`                   | See [Automation](./automation.md#export-summary)                                                                                                                                                                                                                                 |
 
 ## Read offline
 
-`album list`, `album view`, `file list`, `file view`, `duplicate list`, `place list` and `person list` work with `--offline` using the metadata an earlier online run synced. An online `album list` syncs albums only; run `file list` online for each album whose files you want to read offline, or `duplicate list` to sync albums needed for duplicate detection, including hidden memberships. Places also need the location data that an earlier online `place list`, `--place` or `--country` downloaded. People need an earlier online `person list` or `--person`. Export, download, duplicate removal and usage need the network.
+`album list`, `album view`, `file list`, `file view`, `duplicate list`, `place list`, `location-tag list` and `person list` work with `--offline` using the metadata an earlier online run synced. An online `album list` syncs albums only; run `file list` online for each album whose files you want to read offline, or `duplicate list` to sync albums needed for duplicate detection, including hidden memberships. Places also need the location data that an earlier online `place list`, `--place` or `--country` downloaded. Location tags need an earlier online `location-tag list` or `--location-tag`. People need an earlier online `person list` or `--person`. Export, download, duplicate removal and usage need the network.
 
 ## Limits
 

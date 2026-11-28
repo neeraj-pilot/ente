@@ -452,6 +452,18 @@ Each member has email, status, admin, usedBytes and storageLimitBytes (null with
         #[command(subcommand)]
         command: FileCommand,
     },
+    #[command(about = "See the location tags saved in Ente Photos")]
+    LocationTag {
+        #[arg(
+            long,
+            global = true,
+            value_name = "ALBUM",
+            help = "Limit to an album ID or exact name"
+        )]
+        album: Option<String>,
+        #[command(subcommand)]
+        command: LocationTagCommand,
+    },
     #[command(about = "See the people in your photos", visible_alias = "people")]
     Person {
         #[arg(
@@ -644,7 +656,7 @@ pub enum FileCommand {
     #[command(after_long_help = FILE_HELP)]
     List {
         #[command(flatten)]
-        query: FileQuery,
+        query: Box<FileQuery>,
         #[command(flatten)]
         list: ListArgs,
     },
@@ -769,6 +781,13 @@ pub struct FileQuery {
     pub person: Option<String>,
     #[arg(
         long,
+        value_name = "TAG",
+        help = "Include files within a location tag, given by ID or exact name",
+        long_help = "Include files whose location lies within the location tag with this ID or exact name, as `location-tag list` shows them. Uses the same check as --near and --radius. Files without a location are left out."
+    )]
+    pub location_tag: Option<String>,
+    #[arg(
+        long,
         value_name = "LAT,LON",
         requires = "radius",
         allow_hyphen_values = true,
@@ -832,6 +851,23 @@ pub enum PlaceCommand {
         #[command(flatten)]
         list: ListArgs,
     },
+}
+
+const LOCATION_TAG_HELP: &str = "Refreshes location tags and file metadata first; --offline reads previously synced data.
+Lists the location tags saved in Ente Photos with the most files first.
+A tag's files are those whose location lies within the tag's radius of its center, using the same check as the Ente apps.
+Files without a location are not counted.
+With --json, returns an array. Fields: id, name (strings); latitude, longitude of the center, radiusKm (numbers); fileCount (integer).
+
+Examples:
+  ente photos location-tag list
+  ente photos file list --location-tag Home";
+
+#[derive(Subcommand)]
+pub enum LocationTagCommand {
+    #[command(about = "List location tags and how many files each one covers")]
+    #[command(after_long_help = LOCATION_TAG_HELP)]
+    List(ListArgs),
 }
 
 const PERSON_HELP: &str = "Refreshes people and file metadata first; --offline reads previously synced data.

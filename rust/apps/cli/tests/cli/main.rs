@@ -1206,6 +1206,8 @@ mod mail;
 #[cfg(feature = "museum")]
 mod museum;
 
+mod location_tags;
+
 mod paste;
 
 mod people;
