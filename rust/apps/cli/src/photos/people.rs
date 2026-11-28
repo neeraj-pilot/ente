@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use ente_core::Session;
 use ente_photos::{
     ml_consent,
-    people::{self, Person},
+    people::{self, Person, WrappedKey},
 };
 use serde_json::{Map, Value};
 
@@ -21,6 +21,16 @@ pub const SCHEMA: &str = "
     CREATE TABLE photos_people (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL, record TEXT NOT NULL);
 ";
 
+pub const KEY_SCHEMA: &str = "
+    ALTER TABLE photos_people_sync ADD COLUMN encrypted_key TEXT;
+    ALTER TABLE photos_people_sync ADD COLUMN key_header TEXT;
+";
+
+struct Synced {
+    key: Option<WrappedKey>,
+    cursor: i64,
+}
+
 struct Entry {
     id: String,
     name: Option<String>,
@@ -30,25 +40,27 @@ struct Entry {
 pub async fn sync(db: &mut Db, session: &Session, options: &Options) -> Result<()> {
     if options.offline {
         ensure!(
-            cursor(db)?.is_some(),
+            synced(db)?.is_some(),
             "no local people data; run the command online first"
         );
         return Ok(());
     }
     if !ml_consent::granted(session).await? {
-        db.write(|tx| {
-            tx.execute("DELETE FROM photos_people", [])?;
-            tx.execute("DELETE FROM photos_people_sync", [])?;
-            Ok(())
-        })?;
+        clear(db)?;
         bail!(
             "machine learning is off for this account; turn it on in the Ente Photos app under Settings > Machine learning to see people"
         );
     }
-    let synced_before = cursor(db)?;
+    let key = people::fetch_key(session).await?;
+    let synced_before = synced(db)?
+        .filter(|synced| synced.key == key)
+        .map(|synced| synced.cursor);
+    if synced_before.is_none() {
+        clear(db)?;
+    }
     let mut since = synced_before.unwrap_or(0);
     loop {
-        let page = people::diff(session, since).await?;
+        let page = people::diff(session, key.as_ref(), since).await?;
         db.write(|tx| {
             let mut delete = tx.prepare_cached("DELETE FROM photos_people WHERE id=?1")?;
             for id in &page.deleted {
@@ -63,8 +75,14 @@ pub async fn sync(db: &mut Db, session: &Session, options: &Options) -> Result<(
             }
             if synced_before.is_some() || !page.has_more {
                 tx.execute(
-                    "INSERT INTO photos_people_sync VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor",
-                    [page.cursor],
+                    "INSERT INTO photos_people_sync(id,cursor,encrypted_key,key_header) VALUES(1,?1,?2,?3)
+                     ON CONFLICT(id) DO UPDATE SET cursor=excluded.cursor,
+                         encrypted_key=excluded.encrypted_key,key_header=excluded.key_header",
+                    params![
+                        page.cursor,
+                        key.as_ref().map(|key| &key.encrypted_key),
+                        key.as_ref().map(|key| &key.header)
+                    ],
                 )?;
             }
             Ok(())
@@ -170,14 +188,33 @@ fn recorded_name(record: &str) -> Option<String> {
     }
 }
 
-fn cursor(db: &Db) -> core_db::Result<Option<i64>> {
+fn synced(db: &Db) -> core_db::Result<Option<Synced>> {
     db.read(|db| {
         Ok(db
             .query_row(
-                "SELECT cursor FROM photos_people_sync WHERE id=1",
+                "SELECT cursor,encrypted_key,key_header FROM photos_people_sync WHERE id=1",
                 [],
-                |r| r.get(0),
+                |row| {
+                    let encrypted_key: Option<String> = row.get(1)?;
+                    Ok(Synced {
+                        cursor: row.get(0)?,
+                        key: encrypted_key
+                            .zip(row.get(2)?)
+                            .map(|(encrypted_key, header)| WrappedKey {
+                                encrypted_key,
+                                header,
+                            }),
+                    })
+                },
             )
             .optional()?)
+    })
+}
+
+fn clear(db: &mut Db) -> core_db::Result<()> {
+    db.write(|tx| {
+        tx.execute("DELETE FROM photos_people", [])?;
+        tx.execute("DELETE FROM photos_people_sync", [])?;
+        Ok(())
     })
 }

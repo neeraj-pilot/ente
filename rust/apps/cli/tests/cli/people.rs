@@ -34,13 +34,13 @@ fn consent(server: &mut Server, granted: bool, hits: usize) -> Mock {
         .create()
 }
 
-fn people_key(server: &mut Server, key: &Key) -> Mock {
+fn people_key(server: &mut Server, key: &Key, hits: usize) -> Mock {
     let wrapped = secretbox::encrypt(key.as_bytes(), &Key::from_bytes([0; 32]));
     server
         .mock("GET", "/user-entity/key")
         .match_query(Matcher::UrlEncoded("type".into(), "cgroup".into()))
         .with_body(json!({"encryptedKey": b64::encode(&wrapped.encrypted_data), "header": b64::encode(wrapped.nonce.as_bytes())}).to_string())
-        .expect(1)
+        .expect(hits)
         .create()
 }
 
@@ -76,7 +76,7 @@ fn people_sync_restarts_an_unfinished_first_sync_and_then_resumes_from_its_curso
     let albums = albums(&mut server, 4);
     let consent = consent(&mut server, true, 6);
     let key = Key::generate();
-    let key_request = people_key(&mut server, &key);
+    let key_request = people_key(&mut server, &key, 6);
     let deleted = tombstones(1..=500);
     let ada = person(&key, "ada", 600, &json!({"name": "Ada"}));
     let unnamed = person(&key, "unnamed", 600, &json!({"name": ""}));
@@ -133,6 +133,47 @@ fn people_sync_restarts_an_unfinished_first_sync_and_then_resumes_from_its_curso
 }
 
 #[test]
+fn a_new_people_key_replaces_the_local_people() {
+    let mut server = Server::new();
+    let home = TestHome::new();
+    home.seed(&server.url());
+    let albums = albums(&mut server, 2);
+    let consent = consent(&mut server, true, 2);
+    let old = Key::generate();
+    let old_key = people_key(&mut server, &old, 1);
+    let first = page(
+        &mut server,
+        0,
+        &[person(&old, "ada", 1, &json!({"name": "Ada"}))],
+        1,
+    );
+    let offline = |selector| ["--offline", "photos", "file", "list", "--person", selector];
+
+    assert_eq!(home.json(&["photos", "person", "list"]), json!([]));
+    assert_eq!(home.json(&offline("ada")), json!([]));
+    old_key.assert();
+    old_key.remove();
+    first.assert();
+    first.remove();
+    let new = Key::generate();
+    let new_key = people_key(&mut server, &new, 1);
+    let replaced = page(
+        &mut server,
+        0,
+        &[person(&new, "bob", 2, &json!({"name": "Bob"}))],
+        1,
+    );
+
+    assert_eq!(home.json(&["photos", "person", "list"]), json!([]));
+    assert!(failure(&home.run(&offline("ada"))).contains("no person matches \"ada\""));
+    assert_eq!(home.json(&offline("bob")), json!([]));
+    albums.assert();
+    consent.assert();
+    new_key.assert();
+    replaced.assert();
+}
+
+#[test]
 fn person_selection_prefers_ids_and_matches_names_of_unreadable_records() {
     let mut server = Server::new();
     let home = TestHome::new();
@@ -140,7 +181,7 @@ fn person_selection_prefers_ids_and_matches_names_of_unreadable_records() {
     let albums = albums(&mut server, 1);
     let consent = consent(&mut server, true, 1);
     let key = Key::generate();
-    let key_request = people_key(&mut server, &key);
+    let key_request = people_key(&mut server, &key, 1);
     let rows = [
         person(&key, "ada", 1, &json!({"name": "Ada"})),
         person(
@@ -189,7 +230,7 @@ fn revoked_consent_purges_people_before_refreshing_albums() {
     let first_albums = albums(&mut server, 1);
     let granted = consent(&mut server, true, 1);
     let key = Key::generate();
-    let key_request = people_key(&mut server, &key);
+    let key_request = people_key(&mut server, &key, 1);
     let rows = [
         person(&key, "ada", 1, &json!({"name": "Ada"})),
         person(&key, "ada\nbis", 2, &json!({"name": "Ada"})),

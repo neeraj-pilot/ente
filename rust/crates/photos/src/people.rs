@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use ente_core::crypto::{self, Key};
 use ente_core::{Session, b64, http};
+pub use ente_user_entity::WrappedKey;
 use ente_user_entity::{Endpoint, KeyError};
 use flate2::read::GzDecoder;
 use serde::de::Error as _;
@@ -112,16 +113,13 @@ impl Person {
     }
 }
 
-pub async fn diff(session: &Session, since: i64) -> Result<Page> {
+pub async fn fetch_key(session: &Session) -> Result<Option<WrappedKey>> {
+    Ok(ente_user_entity::fetch_key(session, ENDPOINT).await?)
+}
+
+pub async fn diff(session: &Session, key: Option<&WrappedKey>, since: i64) -> Result<Page> {
     let page = ente_user_entity::diff(session, ENDPOINT, since, PAGE_SIZE).await?;
-    let key = if page.entities.iter().any(|entity| !entity.is_deleted) {
-        let wrapped = ente_user_entity::fetch_key(session, ENDPOINT)
-            .await?
-            .ok_or(Error::MissingKey)?;
-        Some(wrapped.open(&session.master_key)?)
-    } else {
-        None
-    };
+    let key = key.map(|key| key.open(&session.master_key)).transpose()?;
     decrypt_page(page, key.as_ref())
 }
 
