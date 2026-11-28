@@ -11,7 +11,12 @@ use crate::{
     vault::DbKey,
 };
 
-const MIGRATIONS: &[&str] = &[replica::SCHEMA, auth::replica::SCHEMA, people::SCHEMA];
+const MIGRATIONS: &[&str] = &[
+    replica::SCHEMA,
+    auth::replica::SCHEMA,
+    people::SCHEMA,
+    people::KEY_SCHEMA,
+];
 
 pub fn open(account_dir: &Path, key: &DbKey, create: bool) -> Result<Db> {
     let connection = connect(&account_dir.join("data.db"), key, create)?;
@@ -90,7 +95,8 @@ mod tests {
             [
                 8_546_364_548_145_080_129,
                 12_408_635_783_593_254_159,
-                2_392_331_827_855_181_865
+                2_392_331_827_855_181_865,
+                4_212_821_011_372_228_476
             ],
             "released migrations are append-only; add a new entry and record its hash"
         );

@@ -29,13 +29,18 @@ async fn run(museum: &Museum) -> TestResult {
     set_flag(&owner, "faceSearchEnabled", "false").await?;
     assert!(!ml_consent::granted(&owner).await?);
 
-    let empty = people::diff(&owner, 0).await?;
+    assert_eq!(people::fetch_key(&owner).await?, None);
+    let empty = people::diff(&owner, None, 0).await?;
     assert!(empty.updated.is_empty() && empty.deleted.is_empty());
     assert_eq!(empty.cursor, 0);
     assert!(!empty.has_more);
 
     let key = Key::generate();
     create_key(&owner, &key).await?;
+    let wrapped = people::fetch_key(&owner)
+        .await?
+        .ok_or("missing people key")?;
+    assert_eq!(wrapped.open(&owner.master_key)?, key);
     let ada = create_person(
         &owner,
         &key,
@@ -57,7 +62,7 @@ async fn run(museum: &Museum) -> TestResult {
         .error_for_code()
         .await?;
 
-    let page = people::diff(&owner, 0).await?;
+    let page = people::diff(&owner, Some(&wrapped), 0).await?;
     assert_eq!(page.deleted, [gone]);
     assert_eq!(page.updated.len(), 1);
     let remote = &page.updated[0];
@@ -68,7 +73,7 @@ async fn run(museum: &Museum) -> TestResult {
     assert!(!person.hidden);
     assert_eq!(person.file_ids(), BTreeSet::from([101, 102, 104]));
 
-    let caught_up = people::diff(&owner, page.cursor).await?;
+    let caught_up = people::diff(&owner, Some(&wrapped), page.cursor).await?;
     assert!(caught_up.updated.is_empty() && caught_up.deleted.is_empty());
     assert_eq!(caught_up.cursor, page.cursor);
 
@@ -94,7 +99,7 @@ async fn following_the_cursor_keeps_rows_tied_across_a_page_boundary(
     let mut deleted = HashSet::new();
     let mut pages = 0;
     loop {
-        let page = people::diff(&session, cursor).await?;
+        let page = people::diff(&session, None, cursor).await?;
         assert!(page.updated.is_empty());
         deleted.extend(page.deleted);
         pages += 1;
