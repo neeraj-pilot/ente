@@ -1,0 +1,1 @@
+- List your location tags with `photos location-tag list`, and filter `photos file list` by `--location-tag`.

@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 use crate::{
     auth,
     core_db::Db,
-    photos::{people, replica},
+    photos::{location_tags, people, replica},
     vault::DbKey,
 };
 
@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     auth::replica::SCHEMA,
     people::SCHEMA,
     people::KEY_SCHEMA,
+    location_tags::SCHEMA,
 ];
 
 pub fn open(account_dir: &Path, key: &DbKey, create: bool) -> Result<Db> {
@@ -96,7 +97,8 @@ mod tests {
                 8_546_364_548_145_080_129,
                 12_408_635_783_593_254_159,
                 2_392_331_827_855_181_865,
-                4_212_821_011_372_228_476
+                4_212_821_011_372_228_476,
+                14_816_147_113_043_694_170
             ],
             "released migrations are append-only; add a new entry and record its hash"
         );

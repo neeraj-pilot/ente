@@ -8,6 +8,7 @@ pub mod face_clustering;
 pub mod files;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod location;
+pub mod location_tags;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod memories;
 pub mod metadata;

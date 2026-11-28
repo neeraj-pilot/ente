@@ -1,5 +1,6 @@
 mod duplicates;
 mod export;
+pub mod location_tags;
 pub mod people;
 mod places;
 pub mod replica;
@@ -15,8 +16,8 @@ use serde_json::json;
 use crate::{
     api,
     args::{
-        AlbumCommand, App, FileCommand, FileQuery, FileSort, FileType, Options, PersonCommand,
-        PhotosCommand, PlaceCommand,
+        AlbumCommand, App, FileCommand, FileQuery, FileSort, FileType, LocationTagCommand, Options,
+        PersonCommand, PhotosCommand, PlaceCommand,
     },
     core_db::SqliteResult,
     db, home,
@@ -50,6 +51,9 @@ pub async fn run(command: PhotosCommand, selected: Option<&str>, options: &Optio
     if needs_people(&command) {
         people::sync(&mut db, &session, options).await?;
     }
+    if needs_location_tags(&command) {
+        location_tags::sync(&mut db, &session, options).await?;
+    }
     let mut replica = Replica::new(&mut db, session.user_id);
     if !options.offline {
         replica.sync_collections(&session).await?;
@@ -69,6 +73,9 @@ pub async fn run(command: PhotosCommand, selected: Option<&str>, options: &Optio
         PhotosCommand::File { album, command } => {
             file(command, album.as_deref(), &session, &mut replica, options).await
         }
+        PhotosCommand::LocationTag { album, command } => {
+            location_tag(command, album.as_deref(), &session, &mut replica, options).await
+        }
         PhotosCommand::Person { album, command } => {
             person(command, album.as_deref(), &session, &mut replica, options).await
         }
@@ -85,6 +92,17 @@ fn needs_people(command: &PhotosCommand) -> bool {
             command: FileCommand::List { query, .. },
             ..
         } => query.person.is_some(),
+        _ => false,
+    }
+}
+
+fn needs_location_tags(command: &PhotosCommand) -> bool {
+    match command {
+        PhotosCommand::LocationTag { .. } => true,
+        PhotosCommand::File {
+            command: FileCommand::List { query, .. },
+            ..
+        } => query.location_tag.is_some(),
         _ => false,
     }
 }
@@ -200,6 +218,14 @@ async fn file(
             .transpose()?,
         _ => None,
     };
+    let tag_area = match &command {
+        FileCommand::List { query, .. } => query
+            .location_tag
+            .as_deref()
+            .map(|selector| location_tags::find(replica.db, selector))
+            .transpose()?,
+        _ => None,
+    };
     let placed = match &command {
         FileCommand::List { query, .. } if query.place.is_some() || query.country.is_some() => {
             let index = places::open(options.offline).await?;
@@ -242,6 +268,8 @@ async fn file(
                 let listed = entry.file.and_then(|file| {
                     if !matches(&query, &file)
                         || placed.as_ref().is_some_and(|ids| !ids.contains(&file.id))
+                        || tag_area
+                            .is_some_and(|(center, radius_km)| !within(&file, center, radius_km))
                     {
                         return Ok(None);
                     }
@@ -333,6 +361,22 @@ async fn person(
     people::list(replica, album_id, incomplete, &list, options.json)
 }
 
+async fn location_tag(
+    command: LocationTagCommand,
+    album: Option<&str>,
+    session: &Session,
+    replica: &mut Replica<'_>,
+    options: &Options,
+) -> Result<()> {
+    let (album_id, mut incomplete) = sync_files(album, session, replica, options).await?;
+    let LocationTagCommand::List(list) = command;
+    let located = located(replica, album_id, |id, error| {
+        eprintln!("file {id}: {error:#}");
+        incomplete = true;
+    })?;
+    location_tags::list(replica.db, &located, incomplete, &list, options.json)
+}
+
 async fn place(
     command: PlaceCommand,
     album: Option<&str>,
@@ -375,6 +419,10 @@ fn located(
     })
 }
 
+fn within(file: &File, center: Coordinate, radius_km: f64) -> bool {
+    places::coordinate(file).is_some_and(|point| point.is_within_radius_km(center, radius_km))
+}
+
 struct SortKey {
     created_at_micros: i64,
     size: Option<u64>,
@@ -392,10 +440,7 @@ fn matches(query: &FileQuery, file: &File) -> bool {
         && query
             .near
             .zip(query.radius)
-            .is_none_or(|(center, radius_km)| {
-                places::coordinate(file)
-                    .is_some_and(|point| point.is_within_radius_km(center, radius_km))
-            })
+            .is_none_or(|(center, radius_km)| within(file, center, radius_km))
         && query
             .min_size
             .is_none_or(|min| file.size.is_some_and(|size| size >= min))
