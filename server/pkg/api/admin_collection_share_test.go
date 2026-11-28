@@ -49,7 +49,7 @@ func TestRepairDeletedCollectionShare(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, `{"updated":0}`, request(shareeID+1).Body.String())
 	const sinceTime int64 = 100
-	changes, err := h.CollectionRepo.GetCollectionsSharedWithUser(shareeID, sinceTime, ente.Photos, nil)
+	changes, err := h.CollectionRepo.GetCollectionsSharedWithUser(shareeID, sinceTime, ente.Photos)
 	require.NoError(t, err)
 	require.Empty(t, changes)
 
@@ -63,14 +63,14 @@ func TestRepairDeletedCollectionShare(t *testing.T) {
 	require.Greater(t, updatedAt, sinceTime)
 	require.JSONEq(t, `{"updated":0}`, request(shareeID).Body.String())
 
-	changes, err = h.CollectionRepo.GetCollectionsSharedWithUser(shareeID, sinceTime, ente.Photos, nil)
+	changes, err = h.CollectionRepo.GetCollectionsSharedWithUser(shareeID, sinceTime, ente.Photos)
 	require.NoError(t, err)
 	require.Len(t, changes, 1)
 	require.Equal(t, collectionID, changes[0].ID)
 	require.True(t, changes[0].IsDeleted)
 	require.Equal(t, updatedAt, changes[0].UpdationTime)
 
-	changes, err = h.CollectionRepo.GetCollectionsSharedWithUser(shareeID, updatedAt, ente.Photos, nil)
+	changes, err = h.CollectionRepo.GetCollectionsSharedWithUser(shareeID, updatedAt, ente.Photos)
 	require.NoError(t, err)
 	require.Empty(t, changes)
 }

@@ -66,12 +66,12 @@ func (h *CollectionHandler) GetV2(c *gin.Context) {
 	userID := auth.GetUserID(c.Request.Header)
 	sinceTime, _ := strconv.ParseInt(c.Query("sinceTime"), 10, 64)
 	app := auth.GetApp(c)
-	ownedCollections, err := h.Controller.GetOwnedV2(userID, sinceTime, app, nil)
+	ownedCollections, err := h.Controller.GetOwnedV2(userID, sinceTime, app)
 	if err != nil {
 		handler.Error(c, stacktrace.Propagate(err, "Failed to get owned collections"))
 		return
 	}
-	sharedCollections, err := h.Controller.GetSharedWith(userID, sinceTime, app, nil)
+	sharedCollections, err := h.Controller.GetSharedWith(userID, sinceTime, app)
 	if err != nil {
 		handler.Error(c, stacktrace.Propagate(err, "Failed to get shared collections"))
 		return
@@ -84,32 +84,31 @@ func (h *CollectionHandler) GetV2(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"collections": collections})
 }
 
-func (h *CollectionHandler) GetWithLimit(c *gin.Context) {
-	userID := auth.GetUserID(c.Request.Header)
-	sinceTime, _ := strconv.ParseInt(c.Query("sinceTime"), 10, 64)
-	sharedSinceTime, _ := strconv.ParseInt(c.Query("sharedSinceTime"), 10, 64)
-	limit := int64(1000)
-	if c.Query("limit") != "" {
-		limit, _ = strconv.ParseInt(c.Query("limit"), 10, 64)
-		if limit > 1000 {
-			limit = 1000
-		}
-	}
-	app := auth.GetApp(c)
-	ownedCollections, err := h.Controller.GetOwnedV2(userID, sinceTime, app, &limit)
+func (h *CollectionHandler) GetOwnedV4(c *gin.Context) {
+	collections, hasMore, next, err := h.Controller.GetOwnedV4(c, auth.GetUserID(c.Request.Header), auth.GetApp(c), c.Query("continuation"), collectionFeedLimit(c))
 	if err != nil {
 		handler.Error(c, stacktrace.Propagate(err, "Failed to get owned collections"))
 		return
 	}
-	sharedCollections, err := h.Controller.GetSharedWith(userID, sharedSinceTime, app, &limit)
+	c.JSON(http.StatusOK, gin.H{"items": collections, "hasMore": hasMore, "continuation": next})
+}
+
+func (h *CollectionHandler) GetSharedV4(c *gin.Context) {
+	collections, hasMore, next, err := h.Controller.GetSharedV4(c, auth.GetUserID(c.Request.Header), auth.GetApp(c), c.Query("continuation"), collectionFeedLimit(c))
 	if err != nil {
 		handler.Error(c, stacktrace.Propagate(err, "Failed to get shared collections"))
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"owned":  ownedCollections,
-		"shared": sharedCollectionResponses(sharedCollections),
-	})
+	c.JSON(http.StatusOK, gin.H{"items": sharedCollectionResponses(collections), "hasMore": hasMore, "continuation": next})
+}
+
+func collectionFeedLimit(c *gin.Context) int {
+	const maxLimit = 250
+	limit, err := strconv.Atoi(c.Query("limit"))
+	if err != nil || limit < 1 || limit > maxLimit {
+		return maxLimit
+	}
+	return limit
 }
 
 type deletedSharedCollectionOwner struct {

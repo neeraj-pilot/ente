@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS collections_owner_id_app_updation_time_collection_id_idx;

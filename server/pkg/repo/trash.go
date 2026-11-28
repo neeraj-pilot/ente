@@ -159,7 +159,7 @@ func (t *TrashRepository) TrashFiles(ctx context.Context, userID int64, trash en
 	if err != nil {
 		return stacktrace.Propagate(err, "")
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = $1
+	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = GREATEST(updation_time + 1, $1)
 			WHERE collection_id = ANY ($2)`, updationTime, pq.Array(cIDs))
 	if err != nil {
 		return stacktrace.Propagate(err, "")
@@ -223,7 +223,7 @@ func (t *TrashRepository) CleanUpDeletedFilesFromCollection(ctx context.Context,
 	if err := rows.Err(); err != nil {
 		return stacktrace.Propagate(err, "")
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = $1
+	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = GREATEST(updation_time + 1, $1)
 		WHERE collection_id = ANY ($2)`, updationTime, pq.Array(cIDs))
 	if err != nil {
 		return stacktrace.Propagate(err, "")

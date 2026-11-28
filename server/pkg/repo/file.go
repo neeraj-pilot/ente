@@ -203,7 +203,7 @@ func (repo *FileRepository) CreateMetaFile(
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "")
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = $1
+	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = GREATEST(updation_time + 1, $1)
 			WHERE collection_id = $2`, metaFile.UpdationTime, metaFile.CollectionID)
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "")
@@ -288,7 +288,7 @@ func (repo *FileRepository) Update(file ente.File, fileSize int64, thumbnailSize
 		}
 		updatedCIDs = append(updatedCIDs, cID)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = $1
+	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = GREATEST(updation_time + 1, $1)
 			WHERE collection_id = ANY($2)`, file.UpdationTime, pq.Array(updatedCIDs))
 	if err != nil {
 		return stacktrace.Propagate(err, "")
@@ -433,7 +433,7 @@ func (repo *FileRepository) UpdateMagicAttributes(
 		}
 		updatedCIDs = append(updatedCIDs, cID)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = $1
+	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = GREATEST(updation_time + 1, $1)
 			WHERE collection_id = ANY($2)`, updationTime, pq.Array(updatedCIDs))
 	if err != nil {
 		return stacktrace.Propagate(err, "")
@@ -472,7 +472,7 @@ func (repo *FileRepository) UpdateThumbnail(ctx context.Context, fileID int64, u
 		}
 		updatedCIDs = append(updatedCIDs, cID)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = $1
+	_, err = tx.ExecContext(ctx, `UPDATE collections SET updation_time = GREATEST(updation_time + 1, $1)
 			WHERE collection_id = ANY($2)`, updationTime, pq.Array(updatedCIDs))
 	if err != nil {
 		return stacktrace.Propagate(err, "")
