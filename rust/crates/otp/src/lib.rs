@@ -1,11 +1,10 @@
 use hmac::{Hmac, KeyInit, Mac};
+use serde::{Deserialize, Serialize};
 use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use zeroize::Zeroizing;
 
-use crate::secret::SecretVec;
-
-#[derive(thiserror::Error, Debug)]
+#[derive(thiserror::Error, Debug, PartialEq, Eq)]
 pub enum Error {
     #[error("Invalid Base32 OTP secret")]
     InvalidSecret,
@@ -15,14 +14,53 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Algorithm {
     Sha1,
     Sha256,
     Sha512,
 }
 
-pub fn decode_secret(secret: &str) -> Result<SecretVec> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "generator", rename_all = "lowercase")]
+pub enum Generator {
+    Totp {
+        algorithm: Algorithm,
+        digits: u32,
+        period: u32,
+    },
+    Steam,
+}
+
+impl Generator {
+    pub fn period(self) -> u32 {
+        match self {
+            Self::Totp { period, .. } => period,
+            Self::Steam => 30,
+        }
+    }
+
+    pub fn validate(self) -> Result<()> {
+        match self {
+            Self::Totp { digits, period, .. } => check(u64::from(period), digits),
+            Self::Steam => Ok(()),
+        }
+    }
+
+    pub fn code(self, secret: &[u8], unix_seconds: u64) -> Result<String> {
+        match self {
+            Self::Totp {
+                algorithm,
+                digits,
+                period,
+            } => totp(secret, unix_seconds, u64::from(period), digits, algorithm),
+            Self::Steam => steam(secret, unix_seconds),
+        }
+    }
+}
+
+pub fn decode_secret(secret: &str) -> Result<Zeroizing<Vec<u8>>> {
     let secret = Zeroizing::new(secret.trim().replace(' ', ""));
     let mut bytes = Zeroizing::new(Vec::new());
     let mut buffer = 0u32;
@@ -47,7 +85,7 @@ pub fn decode_secret(secret: &str) -> Result<SecretVec> {
     if bytes.is_empty() {
         return Err(Error::InvalidSecret);
     }
-    Ok(SecretVec::new(std::mem::take(&mut *bytes)))
+    Ok(bytes)
 }
 
 pub fn totp(
@@ -57,9 +95,7 @@ pub fn totp(
     digits: u32,
     algorithm: Algorithm,
 ) -> Result<String> {
-    if period == 0 || !(1..=10).contains(&digits) {
-        return Err(Error::InvalidParameters);
-    }
+    check(period, digits)?;
     let value = u64::from(truncate(secret, time / period, algorithm)?);
     Ok(format!(
         "{:0width$}",
@@ -78,6 +114,13 @@ pub fn steam(secret: &[u8], time: u64) -> Result<String> {
             letter
         })
         .collect())
+}
+
+fn check(period: u64, digits: u32) -> Result<()> {
+    if period == 0 || !(1..=10).contains(&digits) {
+        return Err(Error::InvalidParameters);
+    }
+    Ok(())
 }
 
 fn digest<M: Mac + KeyInit>(secret: &[u8], counter: u64) -> Result<Zeroizing<Vec<u8>>> {
@@ -136,11 +179,38 @@ mod tests {
     #[test]
     fn secrets_allow_app_normalization_and_short_keys() {
         let secret = decode_secret("  my= = ====  ").unwrap();
-        assert_eq!(&*secret, b"f");
+        assert_eq!(secret.as_slice(), b"f");
         assert_eq!(totp(&secret, 59, 30, 6, Algorithm::Sha1).unwrap(), "300412");
-        assert_eq!(&*decode_secret("mzxw 6ytb").unwrap(), b"fooba");
+        assert_eq!(decode_secret("mzxw 6ytb").unwrap().as_slice(), b"fooba");
         for invalid in ["", "!secret!", "AAAA1", "A"] {
             assert!(decode_secret(invalid).is_err());
         }
+    }
+
+    #[test]
+    fn generators_serialize_only_what_they_use() {
+        let steam = Generator::Steam;
+        assert_eq!(
+            serde_json::to_string(&steam).unwrap(),
+            r#"{"generator":"steam"}"#
+        );
+        assert_eq!(steam.code(b"12345678901234567890", 59).unwrap(), "PV9M4");
+        let totp = Generator::Totp {
+            algorithm: Algorithm::Sha256,
+            digits: 8,
+            period: 60,
+        };
+        let json = serde_json::to_string(&totp).unwrap();
+        assert_eq!(
+            json,
+            r#"{"generator":"totp","algorithm":"sha256","digits":8,"period":60}"#
+        );
+        assert_eq!(serde_json::from_str::<Generator>(&json).unwrap(), totp);
+        let invalid = Generator::Totp {
+            algorithm: Algorithm::Sha1,
+            digits: 11,
+            period: 30,
+        };
+        assert_eq!(invalid.validate(), Err(Error::InvalidParameters));
     }
 }

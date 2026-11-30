@@ -1,5 +1,7 @@
 uniffi::setup_scaffolding!("ente_auth_watch");
 
+use std::sync::Arc;
+
 use ente_auth_watch as watch;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -25,78 +27,38 @@ impl From<watch::Error> for WatchError {
     }
 }
 
-#[derive(uniffi::Enum)]
-pub enum Generator {
-    Totp,
-    Steam,
-}
-
-#[derive(uniffi::Enum)]
-pub enum Algorithm {
-    Sha1,
-    Sha256,
-    Sha512,
-}
-
 #[derive(uniffi::Record)]
 pub struct Entry {
     pub id: String,
     pub issuer: String,
     pub account: String,
-    pub secret: Vec<u8>,
-    pub generator: Generator,
-    pub algorithm: Algorithm,
-    pub digits: u32,
     pub period: u32,
     pub pinned: bool,
     pub tags: Vec<String>,
 }
 
-impl From<watch::Entry> for Entry {
-    fn from(entry: watch::Entry) -> Self {
-        Self {
-            id: entry.id,
-            issuer: entry.issuer,
-            account: entry.account,
-            secret: entry.secret,
-            generator: match entry.generator {
-                watch::Generator::Totp => Generator::Totp,
-                watch::Generator::Steam => Generator::Steam,
-            },
-            algorithm: match entry.algorithm {
-                watch::Algorithm::Sha1 => Algorithm::Sha1,
-                watch::Algorithm::Sha256 => Algorithm::Sha256,
-                watch::Algorithm::Sha512 => Algorithm::Sha512,
-            },
-            digits: entry.digits,
-            period: entry.period,
-            pinned: entry.pinned,
-            tags: entry.tags,
-        }
-    }
-}
+#[derive(uniffi::Object)]
+pub struct Codes(watch::Snapshot);
 
-impl From<Entry> for watch::Entry {
-    fn from(entry: Entry) -> Self {
-        Self {
-            id: entry.id,
-            issuer: entry.issuer,
-            account: entry.account,
-            secret: entry.secret,
-            generator: match entry.generator {
-                Generator::Totp => watch::Generator::Totp,
-                Generator::Steam => watch::Generator::Steam,
-            },
-            algorithm: match entry.algorithm {
-                Algorithm::Sha1 => watch::Algorithm::Sha1,
-                Algorithm::Sha256 => watch::Algorithm::Sha256,
-                Algorithm::Sha512 => watch::Algorithm::Sha512,
-            },
-            digits: entry.digits,
-            period: entry.period,
-            pinned: entry.pinned,
-            tags: entry.tags,
-        }
+#[uniffi::export]
+impl Codes {
+    pub fn entries(&self) -> Vec<Entry> {
+        self.0
+            .entries
+            .iter()
+            .map(|entry| Entry {
+                id: entry.id.clone(),
+                issuer: entry.issuer.clone(),
+                account: entry.account.clone(),
+                period: entry.generator.period(),
+                pinned: entry.pinned,
+                tags: entry.tags.clone(),
+            })
+            .collect()
+    }
+
+    pub fn code(&self, id: &str, unix_seconds: u64) -> Option<String> {
+        self.0.code(id, unix_seconds)
     }
 }
 
@@ -109,7 +71,7 @@ pub struct WatchKey {
 #[derive(uniffi::Record)]
 pub struct WatchRead {
     pub enrollment_id: Option<String>,
-    pub entries: Vec<Entry>,
+    pub codes: Arc<Codes>,
     pub remove_envelope: bool,
     pub remove_key: bool,
     pub status: Vec<u8>,
@@ -130,7 +92,7 @@ pub fn read_watch(key: Option<Vec<u8>>, stored: Option<Vec<u8>>) -> Result<Watch
     Ok(WatchRead {
         enrollment_id: read.enrollment.as_ref().map(watch::Enrollment::id),
         status: read.status(false)?,
-        entries: read.snapshot.entries.into_iter().map(Entry::from).collect(),
+        codes: Arc::new(Codes(read.snapshot)),
         remove_envelope: read.remove_envelope,
         remove_key: read.remove_key,
     })
@@ -155,13 +117,8 @@ pub fn storage_failed_status() -> Result<Vec<u8>, WatchError> {
 }
 
 #[uniffi::export]
-pub fn code(entry: Entry, unix_seconds: u64) -> Result<String, WatchError> {
-    Ok(watch::Entry::from(entry).code(unix_seconds)?)
-}
-
-#[uniffi::export]
 pub fn format_code(code: String) -> String {
-    watch::format_code(&code)
+    ente_auth_codes::format_code(&code)
 }
 
 #[cfg(test)]
@@ -209,8 +166,9 @@ mod tests {
         stored = Some(envelope);
 
         let read = read_watch(Some(key.secret.clone()), stored.clone()).unwrap();
-        let entry = read.entries.into_iter().next().unwrap();
-        assert_eq!(code(entry, 59).unwrap(), "287082");
+        let entries = read.codes.entries();
+        assert_eq!((entries[0].id.as_str(), entries[0].period), ("7", 30));
+        assert_eq!(read.codes.code("7", 59).as_deref(), Some("287082"));
         status = read.status;
         phone = watch::refresh(phone.record.as_deref(), "e", &seen(status.clone())).unwrap();
         assert_eq!(phone.state.phase, watch::Phase::Synced);
@@ -225,7 +183,7 @@ mod tests {
         let retire = phone.state.envelope.clone().unwrap();
         assert!(should_store(Some(key.secret.clone()), stored, retire.clone()).unwrap());
         let read = read_watch(Some(key.secret), Some(retire)).unwrap();
-        assert!(read.remove_key && read.enrollment_id.is_none() && read.entries.is_empty());
+        assert!(read.remove_key && read.enrollment_id.is_none() && read.codes.entries().is_empty());
         phone = watch::refresh(phone.record.as_deref(), "e", &seen(read.status)).unwrap();
         assert_eq!(phone.state.phase, watch::Phase::Disabled);
         assert_eq!(phone.state.envelope, None);

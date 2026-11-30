@@ -422,7 +422,7 @@ fn update(record: Option<Record>, seen: &[Seen]) -> Result<PhoneUpdate> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code::tests::entry;
+    use crate::entry;
     use crate::{generate_key, read as watch_read, should_store};
 
     struct Watch {

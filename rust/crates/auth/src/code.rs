@@ -1,4 +1,5 @@
-use ente_core::otp::{self, Algorithm};
+use ente_auth_codes::{Entry, Snapshot};
+use ente_core::otp::{self, Algorithm, Generator};
 use serde::Deserialize;
 use url::Url;
 use zeroize::Zeroizing;
@@ -26,7 +27,9 @@ pub struct Code {
     pub issuer: String,
     pub account_name: String,
     pub kind: Kind,
+    pub pinned: bool,
     pub trashed: bool,
+    pub tags: Vec<String>,
     secret: Zeroizing<String>,
     algorithm: String,
     digits: String,
@@ -78,7 +81,9 @@ impl Code {
         };
         #[derive(Default, Deserialize)]
         struct Display {
+            pinned: Option<bool>,
             trashed: Option<bool>,
+            tags: Option<Vec<String>>,
         }
         let display = query
             .get("codeDisplay")
@@ -93,7 +98,9 @@ impl Code {
             issuer,
             account_name,
             kind,
+            pinned: display.pinned.unwrap_or(false),
             trashed: display.trashed.unwrap_or(false),
+            tags: display.tags.unwrap_or_default(),
             secret: Zeroizing::new(query.get("secret").ok_or(Error::InvalidRecord)?.to_string()),
             algorithm: query
                 .get("algorithm")
@@ -123,34 +130,71 @@ impl Code {
     }
 
     pub fn generate(&self, time: u64) -> Result<(String, u64)> {
-        if matches!(self.kind, Kind::Hotp) {
-            return Err(Error::UnsupportedHotp);
-        }
-        let secret = otp::decode_secret(&self.secret)?;
-        let (value, period) = if matches!(self.kind, Kind::Steam) {
-            (otp::steam(&secret, time)?, 30)
-        } else {
-            let algorithm = match self.algorithm.to_ascii_lowercase().as_str() {
-                "sha1" | "algorithm.sha1" => Algorithm::Sha1,
-                "sha256" | "algorithm.sha256" => Algorithm::Sha256,
-                "sha512" | "algorithm.sha512" => Algorithm::Sha512,
-                _ => return Err(Error::InvalidCodeParameters),
-            };
-            let digits = self
-                .digits
-                .parse()
-                .map_err(|_| Error::InvalidCodeParameters)?;
-            let period = self
-                .period
-                .parse()
-                .map_err(|_| Error::InvalidCodeParameters)?;
-            (otp::totp(&secret, time, period, digits, algorithm)?, period)
-        };
+        let generator = self.generator()?;
+        let value = generator.code(&otp::decode_secret(&self.secret)?, time)?;
+        let period = u64::from(generator.period());
         let valid_until = time
             .checked_add(period - time % period)
             .ok_or(Error::InvalidCodeParameters)?;
         Ok((value, valid_until))
     }
+
+    fn entry(&self, id: String) -> Result<Entry> {
+        Ok(Entry {
+            id,
+            issuer: self.issuer.clone(),
+            account: self.account_name.clone(),
+            secret: otp::decode_secret(&self.secret)?.to_vec(),
+            generator: self.generator()?,
+            pinned: self.pinned,
+            tags: self.tags.clone(),
+        })
+    }
+
+    fn generator(&self) -> Result<Generator> {
+        let algorithm = match self.kind {
+            Kind::Hotp => return Err(Error::UnsupportedHotp),
+            Kind::Steam => return Ok(Generator::Steam),
+            Kind::Totp => self.algorithm.to_ascii_lowercase(),
+        };
+        Ok(Generator::Totp {
+            algorithm: match algorithm.as_str() {
+                "sha1" | "algorithm.sha1" => Algorithm::Sha1,
+                "sha256" | "algorithm.sha256" => Algorithm::Sha256,
+                "sha512" | "algorithm.sha512" => Algorithm::Sha512,
+                _ => return Err(Error::InvalidCodeParameters),
+            },
+            digits: self
+                .digits
+                .parse()
+                .map_err(|_| Error::InvalidCodeParameters)?,
+            period: self
+                .period
+                .parse()
+                .map_err(|_| Error::InvalidCodeParameters)?,
+        })
+    }
+}
+
+pub fn snapshot<'a>(records: impl IntoIterator<Item = (String, &'a str)>) -> (Snapshot, u32) {
+    let mut snapshot = Snapshot::default();
+    let mut omitted = 0;
+    for (id, record) in records {
+        let Ok(code) =
+            crate::record::interpret(record.as_bytes()).and_then(|uri| Code::from_uri(&uri))
+        else {
+            omitted += 1;
+            continue;
+        };
+        if code.trashed {
+            continue;
+        }
+        match code.entry(id) {
+            Ok(entry) if entry.validate().is_ok() => snapshot.entries.push(entry),
+            _ => omitted += 1,
+        }
+    }
+    (snapshot, omitted)
 }
 
 #[cfg(test)]
@@ -224,5 +268,51 @@ mod tests {
                 Code::from_uri(&format!("otpauth://totp/alice?secret=MY&{parameter}")).unwrap();
             assert!(code.generate(59).is_err());
         }
+    }
+
+    #[test]
+    fn snapshots_take_stored_records_and_skip_trash() {
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        let display = |json: &str| urlencoding::encode(json).into_owned();
+        let records = [
+            json!(format!(
+                "otpauth://totp/Ente:a?secret={secret}&issuer=Ente&codeDisplay={}",
+                display(r#"{"pinned":true,"tags":["work"]}"#)
+            ))
+            .to_string(),
+            json!({"rawData": format!("otpauth://steam/b?secret={secret}"), "display": {"tags": []}})
+                .to_string(),
+            json!(format!(
+                "otpauth://hotp/c?secret={secret}&counter=1&codeDisplay={}",
+                display(r#"{"trashed":true}"#)
+            ))
+            .to_string(),
+            json!(format!("otpauth://hotp/d?secret={secret}&counter=1")).to_string(),
+            json!(format!("otpauth://totp/e?secret={secret}&digits=11")).to_string(),
+            json!(format!("otpauth://totp/f?secret={secret}&period=4294967295")).to_string(),
+            "not json".to_owned(),
+        ];
+        let (snapshot, omitted) = snapshot(
+            records
+                .iter()
+                .enumerate()
+                .map(|(id, record)| (id.to_string(), record.as_str())),
+        );
+        assert_eq!(omitted, 4);
+        let totp = &snapshot.entries[0];
+        assert_eq!(
+            (
+                totp.id.as_str(),
+                totp.issuer.as_str(),
+                totp.account.as_str()
+            ),
+            ("0", "Ente", "a")
+        );
+        assert!(totp.pinned);
+        assert_eq!(totp.tags, ["work"]);
+        assert_eq!(snapshot.code("0", 59).as_deref(), Some("287082"));
+        assert_eq!(snapshot.entries[1].generator, Generator::Steam);
+        assert_eq!(snapshot.code("1", 59).as_deref(), Some("PV9M4"));
+        assert_eq!(snapshot.entries.len(), 2);
     }
 }

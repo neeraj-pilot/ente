@@ -7,6 +7,7 @@ name = "ente_auth_watch"
 crate-type = ["staticlib", "cdylib"]
 
 [dependencies]
+ente-auth-codes.workspace = true
 ente-auth-watch.workspace = true
 thiserror.workspace = true
 uniffi.workspace = true

@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 
-use ente_primitives::hpke;
+use ente_hpke as hpke;
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -117,8 +117,12 @@ impl Envelope {
             return Err(Error::InvalidData);
         }
         let mut compressor = DeflateEncoder::new(Vec::new(), Compression::best());
+        let plaintext = snapshot.encode()?;
+        if plaintext.len() > MAX_SNAPSHOT_BYTES {
+            return Err(Error::PayloadTooLarge);
+        }
         compressor
-            .write_all(&snapshot.encode()?)
+            .write_all(&plaintext)
             .map_err(|_| Error::InvalidData)?;
         let compressed = compressor.finish().map_err(|_| Error::InvalidData)?;
         let header = serde_json::to_vec(&Header {
@@ -153,6 +157,9 @@ impl Envelope {
             .take(MAX_SNAPSHOT_BYTES as u64 + 1)
             .read_to_end(&mut plaintext)
             .map_err(|_| Error::InvalidData)?;
+        if plaintext.len() > MAX_SNAPSHOT_BYTES {
+            return Err(Error::PayloadTooLarge);
+        }
         let snapshot = Snapshot::decode(&plaintext)?;
         if self.header.kind == Kind::Retire && !snapshot.entries.is_empty() {
             return Err(Error::InvalidData);
@@ -226,7 +233,7 @@ impl Receipt {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code::tests::entry;
+    use crate::entry;
 
     #[test]
     fn seals_and_opens() {

@@ -33,6 +33,30 @@ pub struct WatchPhoneUpdate {
     pub envelope: Option<Vec<u8>>,
 }
 
+pub struct WatchCode {
+    pub id: String,
+    pub record: String,
+}
+
+pub struct WatchSnapshot {
+    pub data: Vec<u8>,
+    pub omitted: u32,
+}
+
+pub fn watch_snapshot(codes: Vec<WatchCode>) -> Result<WatchSnapshot, WatchPhoneError> {
+    let (snapshot, omitted) = ente_auth::code::snapshot(
+        codes
+            .iter()
+            .map(|code| (code.id.clone(), code.record.as_str())),
+    );
+    Ok(WatchSnapshot {
+        data: snapshot
+            .encode()
+            .map_err(|_| WatchPhoneError::InvalidData)?,
+        omitted,
+    })
+}
+
 pub fn watch_refresh(
     record: Option<Vec<u8>>,
     epoch: String,
@@ -127,8 +151,6 @@ fn convert(update: watch::Result<watch::PhoneUpdate>) -> Result<WatchPhoneUpdate
 mod tests {
     use super::*;
 
-    const SNAPSHOT: &[u8] = br#"{"entries":[{"id":"7","issuer":"Ente","account":"a","secret":"MTIzNDU2Nzg5MDEyMzQ1Njc4OTA=","generator":"totp","algorithm":"sha1","digits":6,"period":30,"pinned":false,"tags":[]}]}"#;
-
     fn seen(status: &[u8]) -> Vec<WatchSeenStatus> {
         vec![WatchSeenStatus {
             connected: true,
@@ -148,12 +170,26 @@ mod tests {
         assert!(matches!(phone.phase, WatchPhase::Approval));
 
         let phone = watch_approve(phone.record, "e".into(), seen(&status), id.clone()).unwrap();
+        let snapshot = watch_snapshot(vec![
+            WatchCode {
+                id: "7".into(),
+                record:
+                    r#""otpauth://totp/Ente:a?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Ente""#
+                        .into(),
+            },
+            WatchCode {
+                id: "8".into(),
+                record: r#""otpauth://hotp/b?secret=MY&counter=1""#.into(),
+            },
+        ])
+        .unwrap();
+        assert_eq!(snapshot.omitted, 1);
         assert!(matches!(
             watch_publish(
                 phone.record.clone(),
                 "e".into(),
                 seen(&status),
-                SNAPSHOT.to_vec(),
+                snapshot.data.clone(),
                 id.clone(),
                 "old".into()
             ),
@@ -163,7 +199,7 @@ mod tests {
             phone.record,
             "e".into(),
             seen(&status),
-            SNAPSHOT.to_vec(),
+            snapshot.data,
             id.clone(),
             "e".into(),
         )
@@ -171,6 +207,7 @@ mod tests {
         let envelope = phone.envelope.unwrap();
         let read = watch::read(Some(&key), Some(&envelope)).unwrap();
         assert_eq!(read.snapshot.entries.len(), 1);
+        assert_eq!(read.snapshot.code("7", 59).as_deref(), Some("287082"));
         let status = read.status(false).unwrap();
         let phone = watch_refresh(phone.record, "e".into(), seen(&status)).unwrap();
         assert!(matches!(phone.phase, WatchPhase::Synced));

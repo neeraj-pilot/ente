@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:ente_auth/core/configuration.dart';
 import 'package:ente_auth/events/codes_updated_event.dart';
-import 'package:ente_auth/models/code_snapshot.dart';
 import 'package:ente_auth/models/watch/state.dart';
 import 'package:ente_auth/services/preference_service.dart';
 import 'package:ente_auth/src/rust/api/watch_api.dart' as rust;
@@ -212,7 +211,16 @@ class WatchService extends ChangeNotifier with WidgetsBindingObserver {
         return;
       }
       sortAuthCodes(codes, PreferenceService.instance.codeSortKey());
-      final snapshot = CodeSnapshot.fromCodes(codes);
+      final snapshot = await rust.watchSnapshot(
+        codes: [
+          for (final code in codes)
+            if (!code.hasError)
+              rust.WatchCode(
+                id: code.generatedID!.toString(),
+                record: code.toOTPAuthUrlFormat(),
+              ),
+        ],
+      );
       await _sync(
         (native) => rust.watchPublish(
           record: native.record,
@@ -223,7 +231,7 @@ class WatchService extends ChangeNotifier with WidgetsBindingObserver {
           vaultEpoch: epoch,
         ),
       );
-      omittedCount = snapshot.omittedCount;
+      omittedCount = snapshot.omitted;
       errorCode = null;
       notifyListeners();
     } on PlatformException catch (error) {

@@ -28,6 +28,7 @@ members = [
     "crates/accounts",
     "crates/assets",
     "crates/auth",
+    "crates/auth-codes",
     "crates/auth-watch",
     "crates/cast",
     "crates/collections",
@@ -42,11 +43,11 @@ members = [
     "crates/location",
     "crates/locker",
     "crates/ml",
+    "crates/otp",
     "crates/paste",
     "crates/photobook",
     "crates/photos",
     "crates/photos-export",
-    "crates/primitives",
     "crates/space",
     "crates/test-support",
     "crates/vecdb",
@@ -68,23 +69,25 @@ dirs = "7.0.0"
 ente-accounts = { path = "crates/accounts" }
 ente-assets = { path = "crates/assets" }
 ente-auth = { path = "crates/auth" }
+ente-auth-codes = { path = "crates/auth-codes" }
 ente-auth-watch = { path = "crates/auth-watch" }
 ente-cast = { path = "crates/cast" }
 ente-collections = { path = "crates/collections" }
 ente-contacts = { path = "crates/contacts" }
 ente-core = { path = "crates/core" }
-ente-primitives = { path = "crates/primitives" }
 ente-ensu = { path = "crates/ensu" }
 ente-ensu-crypto = { path = "crates/ensu-crypto" }
 ente-exif = { path = "crates/exif" }
 ente-frb-lib = { path = "bindings/frb/lib" }
 ente-frb-log = { path = "bindings/frb/log" }
+ente-hpke = { path = "crates/hpke" }
 ente-image = { path = "crates/image" }
 ente-legacy = { path = "crates/legacy" }
 ente-live-photo = { path = "crates/live-photo" }
 ente-location = { path = "crates/location" }
 ente-locker = { path = "crates/locker" }
 ente-ml = { path = "crates/ml" }
+ente-otp = { path = "crates/otp" }
 ente-paste = { path = "crates/paste" }
 ente-photobook = { path = "crates/photobook" }
 ente-photos = { path = "crates/photos" }

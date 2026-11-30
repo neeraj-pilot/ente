@@ -1,0 +1,13 @@
+[package]
+name = "ente-auth-codes"
+edition.workspace = true
+
+[dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+ente-otp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -88,7 +88,7 @@ private struct WatchHome: View {
                 let seconds = Int(floor(timeline.date.timeIntervalSince1970))
                 let period = Int(entry.period)
                 EntryRowLink(
-                  entry: entry, code: entry.code(at: seconds), remaining: period - seconds % period,
+                  entry: entry, code: companion.code(entry, at: seconds), remaining: period - seconds % period,
                   showsBar: sharedPeriod == nil)
               }
             }
@@ -119,7 +119,7 @@ private struct WatchHome: View {
       .navigationTitle("Ente Auth")
       .navigationDestination(for: String.self) { id in
         if visible, let entry = companion.entries.first(where: { $0.id == id }) {
-          CodeDetail(entry: entry)
+          CodeDetail(companion: companion, entry: entry)
         } else {
           hiddenCodes
         }
@@ -263,13 +263,14 @@ private struct WatchManagement: View {
 }
 
 private struct CodeDetail: View {
+  let companion: WatchCompanion
   let entry: Entry
 
   var body: some View {
     TimelineView(
       .periodic(from: Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970)), by: 1)
     ) { timeline in
-      CodeDetailContent(entry: entry, date: timeline.date)
+      CodeDetailContent(companion: companion, entry: entry, date: timeline.date)
     }
     .navigationTitle(entry.issuer.isEmpty ? "Code" : entry.issuer)
     .privacySensitive()
@@ -277,6 +278,7 @@ private struct CodeDetail: View {
 }
 
 private struct CodeDetailContent: View {
+  let companion: WatchCompanion
   let entry: Entry
   let date: Date
   var body: some View {
@@ -285,8 +287,8 @@ private struct CodeDetailContent: View {
     let bucket = seconds / period
     let remaining = period - seconds % period
     let isWarning = remaining <= 5
-    let code = entry.code(at: seconds) ?? "—"
-    let nextCode = entry.code(at: seconds + period) ?? "—"
+    let code = companion.code(entry, at: seconds) ?? "—"
+    let nextCode = companion.code(entry, at: seconds + period) ?? "—"
 
     GeometryReader { proxy in
       ScrollView {
@@ -324,12 +326,6 @@ private struct CodeDetailContent: View {
     .onChange(of: bucket) { _, _ in
       WKInterfaceDevice.current().play(.click)
     }
-  }
-}
-
-extension Entry {
-  fileprivate func code(at seconds: Int) -> String? {
-    try? ente_auth_watch_uniffi.code(entry: self, unixSeconds: UInt64(seconds))
   }
 }
 

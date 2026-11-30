@@ -21,6 +21,7 @@
     private let envelope: DeviceFile
     private var visible = false
     private var phone: PhoneContext?
+    private var codes: Codes?
 
     public override init() {
       session = .default
@@ -37,8 +38,12 @@
       if visible {
         reload()
       } else {
-        entries = []
+        show(nil)
       }
+    }
+
+    public func code(_ entry: Entry, at seconds: Int) -> String? {
+      codes?.code(id: entry.id, unixSeconds: UInt64(seconds))
     }
 
     public func enroll() {
@@ -51,13 +56,18 @@
     }
 
     public func erase() {
-      entries = []
+      show(nil)
       do {
         try keys.remove()
         try envelope.remove()
         UserDefaults.standard.removeObject(forKey: Self.selectedTagKey)
         reload()
       } catch { issue = .syncFailed }
+    }
+
+    private func show(_ codes: Codes?) {
+      self.codes = codes
+      entries = codes?.entries() ?? []
     }
 
     private func clearStaleTag(for entries: [Entry]) {
@@ -96,18 +106,18 @@
           case .failure: syncFailed = true
           }
         }
-        clearStaleTag(for: state.entries)
-        entries = visible ? state.entries : []
+        clearStaleTag(for: state.codes.entries())
+        show(visible ? state.codes : nil)
         enrolled = state.enrollmentId != nil
         active = enrolled && stored != nil
         do { try send(state.status) } catch { syncFailed = true }
         issue = syncFailed ? .syncFailed : nil
         requestPhoneContext()
       } catch is KeychainError {
-        entries = []
+        show(nil)
         issue = .unlockWatch
       } catch {
-        entries = []
+        show(nil)
         enrolled = key != nil
         active = false
         issue = .syncFailed

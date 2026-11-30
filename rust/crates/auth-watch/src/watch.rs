@@ -151,7 +151,7 @@ pub fn should_store(key: Option<&[u8]>, stored: Option<&[u8]>, incoming: &[u8]) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code::tests::entry;
+    use crate::entry;
     use crate::generate_key;
 
     #[test]

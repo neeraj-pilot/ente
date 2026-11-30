@@ -4,7 +4,8 @@ edition.workspace = true
 
 [dependencies]
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
-ente-primitives.workspace = true
+ente-auth-codes.workspace = true
+ente-hpke.workspace = true
 flate2.workspace = true
 hex.workspace = true
 serde.workspace = true
