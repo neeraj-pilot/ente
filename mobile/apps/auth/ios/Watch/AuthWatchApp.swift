@@ -1,6 +1,7 @@
 import AuthCore
 import SwiftUI
 import WatchKit
+import ente_auth_watch_uniffi
 
 @main
 struct AuthWatchApp: App {
@@ -46,7 +47,7 @@ private struct WatchHome: View {
 
   private var sharedPeriod: Int? {
     let periods = Set(filteredEntries.map(\.period))
-    return hideCodes || periods.count != 1 ? nil : periods.first
+    return hideCodes || periods.count != 1 ? nil : periods.first.map(Int.init)
   }
 
   var body: some View {
@@ -58,7 +59,7 @@ private struct WatchHome: View {
           if let issue = companion.issue {
             Text(message(for: issue)).foregroundStyle(.secondary)
           }
-          if companion.status.enrollment == nil {
+          if !companion.enrolled {
             Text("Use your codes offline on this watch. Needs a watch passcode.")
             Button("Set up watch", action: companion.enroll)
               .tint(WatchStyle.accent)
@@ -66,7 +67,7 @@ private struct WatchHome: View {
             if !companion.canEnroll {
               Text("Open Ente Auth on your iPhone first.").foregroundStyle(.secondary)
             }
-          } else if !companion.status.active {
+          } else if !companion.active {
             Text("On your iPhone, open Ente Auth → Settings → General → Watch and tap Share codes.")
           } else if companion.entries.isEmpty {
             Text("No accounts yet. Add one in Ente Auth on your iPhone.")
@@ -76,7 +77,7 @@ private struct WatchHome: View {
               .listRowInsets(EdgeInsets())
               .listRowBackground(Color.clear)
           }
-          ForEach(filteredEntries) { entry in
+          ForEach(filteredEntries, id: \.id) { entry in
             if hideCodes {
               EntryRowLink(entry: entry, code: nil, remaining: nil, showsBar: false)
             } else {
@@ -85,14 +86,14 @@ private struct WatchHome: View {
                   from: Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970)), by: 1)
               ) { timeline in
                 let seconds = Int(floor(timeline.date.timeIntervalSince1970))
-                let remaining = entry.period - seconds % entry.period
-                let code = try? entry.code(at: timeline.date)
+                let period = Int(entry.period)
                 EntryRowLink(
-                  entry: entry, code: code, remaining: remaining, showsBar: sharedPeriod == nil)
+                  entry: entry, code: entry.code(at: seconds), remaining: period - seconds % period,
+                  showsBar: sharedPeriod == nil)
               }
             }
           }
-          if companion.status.enrollment != nil || companion.issue == .syncFailed {
+          if companion.enrolled || companion.issue == .syncFailed {
             NavigationLink {
               if visible { WatchManagement(companion: companion) } else { hiddenCodes }
             } label: {
@@ -212,7 +213,7 @@ private struct EntryRowLink: View {
         }
         if let code, let remaining {
           let isWarning = remaining <= 5
-          Text(formatCode(code))
+          Text(formatCode(code: code))
             .font(.system(.title3, design: .monospaced).bold())
             .foregroundStyle(isWarning ? WatchStyle.warning : .primary)
             .environment(\.layoutDirection, .leftToRight)
@@ -280,11 +281,12 @@ private struct CodeDetailContent: View {
   let date: Date
   var body: some View {
     let seconds = Int(floor(date.timeIntervalSince1970))
-    let bucket = seconds / entry.period
-    let remaining = entry.period - seconds % entry.period
+    let period = Int(entry.period)
+    let bucket = seconds / period
+    let remaining = period - seconds % period
     let isWarning = remaining <= 5
-    let code = (try? entry.code(at: date)) ?? "—"
-    let nextCode = (try? entry.code(at: date.addingTimeInterval(TimeInterval(entry.period)))) ?? "—"
+    let code = entry.code(at: seconds) ?? "—"
+    let nextCode = entry.code(at: seconds + period) ?? "—"
 
     GeometryReader { proxy in
       ScrollView {
@@ -293,7 +295,7 @@ private struct CodeDetailContent: View {
             Text(entry.account).font(.caption).foregroundStyle(.secondary)
               .lineLimit(1).truncationMode(.middle)
           }
-          Text(formatCode(code))
+          Text(formatCode(code: code))
             .font(.system(.title, design: .monospaced).bold())
             .foregroundStyle(isWarning ? WatchStyle.warning : .primary)
             .minimumScaleFactor(0.5).lineLimit(1)
@@ -303,7 +305,7 @@ private struct CodeDetailContent: View {
             .accessibilityValue(
               "\(code.map(String.init).joined(separator: " ")), \(remaining == 1 ? "1 second" : "\(remaining) seconds")"
             )
-          Text("Next: \(formatCode(nextCode))")
+          Text("Next: \(formatCode(code: nextCode))")
             .font(.caption.monospacedDigit())
             .foregroundStyle(isWarning ? .primary : .secondary)
             .environment(\.layoutDirection, .leftToRight)
@@ -316,12 +318,18 @@ private struct CodeDetailContent: View {
     }
     .containerBackground(for: .navigation) {
       Countdown(
-        shape: ScreenEdge(), progress: Double(remaining) / Double(entry.period),
+        shape: ScreenEdge(), progress: Double(remaining) / Double(period),
         tint: isWarning ? WatchStyle.warning : WatchStyle.accent)
     }
     .onChange(of: bucket) { _, _ in
       WKInterfaceDevice.current().play(.click)
     }
+  }
+}
+
+extension Entry {
+  fileprivate func code(at seconds: Int) -> String? {
+    try? ente_auth_watch_uniffi.code(entry: self, unixSeconds: UInt64(seconds))
   }
 }
 

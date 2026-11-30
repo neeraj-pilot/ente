@@ -2,6 +2,7 @@
   import Combine
   import Foundation
   import WatchConnectivity
+  import ente_auth_watch_uniffi
 
   @MainActor
   public final class WatchCompanion: NSObject, ObservableObject, WCSessionDelegate {
@@ -10,12 +11,14 @@
     public enum Issue: Equatable { case passcodeRequired, unlockWatch, syncFailed }
 
     @Published public private(set) var entries: [Entry] = []
-    @Published public private(set) var status = WatchStatus(enrollment: nil, receipt: nil)
+    @Published public private(set) var enrolled = false
+    @Published public private(set) var active = false
     @Published public private(set) var issue: Issue?
     @Published public private(set) var canEnroll = false
 
     private let session: WCSession
-    private let repository: WatchRepository
+    private let keys = PasscodeKeychain()
+    private let envelope: DeviceFile
     private var visible = false
     private var phone: PhoneContext?
 
@@ -23,8 +26,7 @@
       session = .default
       let directory = FileManager.default.urls(
         for: .applicationSupportDirectory, in: .userDomainMask)[0]
-      let file = SnapshotFile(url: directory.appendingPathComponent("watch/snapshot"))
-      repository = WatchRepository(file: file)
+      envelope = DeviceFile(url: directory.appendingPathComponent("watch/snapshot"))
       super.init()
       session.delegate = self
       session.activate()
@@ -40,12 +42,10 @@
     }
 
     public func enroll() {
-      guard visible,
-        let suite = CipherSuite.supported.first(where: { phone?.suites.contains($0) == true })
-      else { return }
+      guard visible, !enrolled else { return }
       do {
-        _ = try repository.begin(suite: suite)
-        issue = nil
+        try keys.write(generateKey().secret)
+        try envelope.remove()
         reload()
       } catch is KeychainError { issue = .passcodeRequired } catch { issue = .syncFailed }
     }
@@ -53,11 +53,10 @@
     public func erase() {
       entries = []
       do {
-        try repository.erase()
+        try keys.remove()
+        try envelope.remove()
         UserDefaults.standard.removeObject(forKey: Self.selectedTagKey)
-        status = WatchStatus(enrollment: nil, receipt: nil)
-        issue = nil
-        try sendStatus()
+        reload()
       } catch { issue = .syncFailed }
     }
 
@@ -69,16 +68,39 @@
     }
 
     private func reload() {
+      if let context = PhoneContext(session.receivedApplicationContext) { phone = context }
+      canEnroll = phone != nil
+      var key: Data?
       do {
-        let initial = try repository.read()
-        let applied = applyIncomingContext(to: initial)
-        var syncFailed = applied.syncFailed
-        let state = applied.state
-        clearStaleTag(for: state.snapshot.entries)
-        canEnroll = CipherSuite.supported.contains { phone?.suites.contains($0) == true }
-        entries = visible ? state.snapshot.entries : []
-        status = WatchStatus(enrollment: state.enrollment, receipt: state.receipt)
-        do { try sendStatus() } catch { syncFailed = true }
+        key = try keys.read()
+        var stored = try envelope.read()
+        var state = try readWatch(key: key, stored: stored)
+        if state.removeKey {
+          try keys.remove()
+          key = nil
+        }
+        if state.removeEnvelope {
+          try envelope.remove()
+          stored = nil
+        }
+        var syncFailed = false
+        if let incoming = phone?.snapshot {
+          let replace = Result { try shouldStore(key: key, stored: stored, incoming: incoming) }
+          switch replace {
+          case .success(true):
+            try envelope.write(incoming)
+            stored = incoming
+            state = try readWatch(key: key, stored: stored)
+          // The phone keeps offering an older enrollment's envelope until it approves this one.
+          case .success(false), .failure(WatchError.WrongEnrollment): break
+          case .failure: syncFailed = true
+          }
+        }
+        clearStaleTag(for: state.entries)
+        entries = visible ? state.entries : []
+        enrolled = state.enrollmentId != nil
+        active = enrolled && stored != nil
+        do { try send(state.status) } catch { syncFailed = true }
         issue = syncFailed ? .syncFailed : nil
         requestPhoneContext()
       } catch is KeychainError {
@@ -86,33 +108,16 @@
         issue = .unlockWatch
       } catch {
         entries = []
+        enrolled = key != nil
+        active = false
         issue = .syncFailed
-        status = WatchStatus(
-          enrollment: try? repository.enrollment(), receipt: nil, storageError: true)
-        try? sendStatus()
+        try? send(storageFailedStatus())
       }
     }
 
-    private func applyIncomingContext(to current: WatchRepository.State) -> (
-      state: WatchRepository.State, syncFailed: Bool
-    ) {
-      var next = current
-      var syncFailed = false
-      do {
-        if !session.receivedApplicationContext.isEmpty {
-          phone = try PhoneContext(session.receivedApplicationContext)
-        }
-        if let data = phone?.envelope { next = try repository.apply(data) }
-      } catch WatchError.wrongEnrollment {
-      } catch {
-        syncFailed = true
-      }
-      return (next, syncFailed)
-    }
-
-    private func sendStatus() throws {
+    private func send(_ status: Data) throws {
       guard session.activationState == .activated else { return }
-      let context = try status.context()
+      let context = WatchStatus(status).context
       if !NSDictionary(dictionary: session.applicationContext).isEqual(to: context) {
         try session.updateApplicationContext(context)
       }
@@ -121,9 +126,9 @@
     private func requestPhoneContext() {
       guard phone == nil, session.activationState == .activated, session.isReachable else { return }
       session.sendMessage(
-        ["version": 1],
+        PhoneContext.request,
         replyHandler: { @Sendable reply in
-          guard let phone = try? PhoneContext(reply) else { return }
+          guard let phone = PhoneContext(reply) else { return }
           Task { @MainActor [weak self] in
             guard let self, self.phone == nil else { return }
             self.phone = phone
