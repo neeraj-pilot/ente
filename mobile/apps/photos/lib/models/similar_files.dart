@@ -91,6 +91,9 @@ class SimilarFilesCache {
   });
 
   Future<List<SimilarFiles>> similarFilesList() async {
+    if (_similarFilesList != null) {
+      return _similarFilesList!;
+    }
     final allFiles = await SearchService.instance.getAllFilesForSearch();
     final fileMap = <int, EnteFile>{};
     for (final file in allFiles) {

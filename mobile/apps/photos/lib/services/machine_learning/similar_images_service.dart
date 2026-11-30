@@ -2,7 +2,7 @@ import "dart:io" show File;
 import "dart:math" show max;
 
 import "package:ente_pure_utils/ente_pure_utils.dart";
-import "package:flutter/foundation.dart" show kDebugMode;
+import "package:flutter/foundation.dart" show kDebugMode, visibleForTesting;
 import 'package:logging/logging.dart';
 import "package:path_provider/path_provider.dart";
 import "package:photos/db/ml/db.dart";
@@ -329,6 +329,21 @@ class SimilarImagesService {
     return false;
   }
 
+  @visibleForTesting
+  void addNewFilesToGroupsForTest(
+    List<SimilarFiles> groups,
+    Map<int, List<(int, double)>> newFileMatches,
+    Map<int, EnteFile> allFileIdsToFile,
+    Map<int, Set<String>> fileIDToPersonIDs,
+    double distanceThreshold,
+  ) => _addNewFilesToGroups(
+    groups,
+    newFileMatches,
+    allFileIdsToFile,
+    fileIDToPersonIDs,
+    distanceThreshold,
+  );
+
   void _addNewFilesToGroups(
     List<SimilarFiles> groups,
     Map<int, List<(int, double)>> newFileMatches,
@@ -336,6 +351,13 @@ class SimilarImagesService {
     Map<int, Set<String>> fileIDToPersonIDs,
     double distanceThreshold,
   ) {
+    final fileIdToGroup = <int, SimilarFiles>{};
+    for (final group in groups) {
+      if (_isCloseGroup(group)) continue;
+      for (final id in group.fileIds) {
+        fileIdToGroup.putIfAbsent(id, () => group);
+      }
+    }
     final ungroupedNewFileMatches = <int, List<(int, double)>>{};
     for (final entry in newFileMatches.entries) {
       final newFileID = entry.key;
@@ -344,7 +366,7 @@ class SimilarImagesService {
       final similarGroup = _findSimilarGroup(
         newFileID,
         entry.value,
-        groups,
+        fileIdToGroup,
         fileIDToPersonIDs,
         distanceThreshold,
       );
@@ -354,6 +376,7 @@ class SimilarImagesService {
       }
       final (group, distance) = similarGroup;
       group.addFile(newFile);
+      fileIdToGroup.putIfAbsent(newFileID, () => group);
       group.furthestDistance = max(group.furthestDistance, distance);
       _sortGroupFiles(group.files);
     }
@@ -375,7 +398,7 @@ class SimilarImagesService {
   (SimilarFiles, double)? _findSimilarGroup(
     int fileID,
     List<(int, double)> matches,
-    List<SimilarFiles> groups,
+    Map<int, SimilarFiles> fileIdToGroup,
     Map<int, Set<String>> fileIDToPersonIDs,
     double distanceThreshold,
   ) {
@@ -389,10 +412,9 @@ class SimilarImagesService {
       )) {
         continue;
       }
-      for (final group in groups) {
-        if (!_isCloseGroup(group) && group.fileIds.contains(otherFileID)) {
-          return (group, distance);
-        }
+      final group = fileIdToGroup[otherFileID];
+      if (group != null && !_isCloseGroup(group)) {
+        return (group, distance);
       }
     }
     return null;

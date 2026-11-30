@@ -92,8 +92,12 @@ class PubMagicMetadata {
     this.sv,
   });
 
-  factory PubMagicMetadata.fromEncodedJson(String encodedJson) =>
-      PubMagicMetadata.fromJson(jsonDecode(encodedJson));
+  factory PubMagicMetadata.fromEncodedJson(String encodedJson) {
+    if (encodedJson.isEmpty || encodedJson == '{}') {
+      return PubMagicMetadata();
+    }
+    return PubMagicMetadata.fromJson(jsonDecode(encodedJson));
+  }
 
   factory PubMagicMetadata.fromJson(dynamic json) =>
       PubMagicMetadata.fromMap(json);

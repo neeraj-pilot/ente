@@ -187,7 +187,7 @@ class ClusterFeedbackService<T> {
           .then((iterable) => iterable.toList());
       faceIDs.retainWhere((faceID) {
         final fileID = getFileIdFromFaceId<int>(faceID);
-        return files.any((file) => file.uploadedFileID == fileID);
+        return fileIDsToRemove.contains(fileID);
       });
 
       if (faceIDs.isEmpty) {
@@ -275,12 +275,16 @@ class ClusterFeedbackService<T> {
   ) async {
     _logger.info('removeFilesFromCluster called');
     try {
+      final fileIDsToRemove = files
+          .map((file) => file.uploadedFileID)
+          .whereType<int>()
+          .toSet();
       final faceIDs = await mlDataDB
           .getFaceIDsForCluster(clusterID)
           .then((iterable) => iterable.toList());
       faceIDs.retainWhere((faceID) {
         final fileID = getFileIdFromFaceId<int>(faceID);
-        return files.any((file) => file.uploadedFileID == fileID);
+        return fileIDsToRemove.contains(fileID);
       });
       final fileIDToCreationTime = await FilesDB.instance
           .getFileIDToCreationTime();
@@ -1118,11 +1122,11 @@ class ClusterFeedbackService<T> {
     required String clusterID,
   }) async {
     if (person.data.rejectedFaceIDs.isNotEmpty) {
-      final clusterFaceIDs = await mlDataDB.getFaceIDsForCluster(clusterID);
+      final clusterFaceIDs = (await mlDataDB.getFaceIDsForCluster(
+        clusterID,
+      )).toSet();
       final rejectedLengthBefore = person.data.rejectedFaceIDs.length;
-      person.data.rejectedFaceIDs.removeWhere(
-        (faceID) => clusterFaceIDs.contains(faceID),
-      );
+      person.data.rejectedFaceIDs.removeWhere(clusterFaceIDs.contains);
       final rejectedLengthAfter = person.data.rejectedFaceIDs.length;
       if (rejectedLengthBefore != rejectedLengthAfter) {
         _logger.info(

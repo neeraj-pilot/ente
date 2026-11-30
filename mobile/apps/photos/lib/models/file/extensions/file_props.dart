@@ -2,6 +2,7 @@ import "package:photos/core/configuration.dart";
 import "package:photos/models/file/file.dart";
 import "package:photos/models/file/file_type.dart";
 import "package:photos/models/file/trash_file.dart";
+import "package:photos/models/metadata/file_magic.dart";
 import "package:photos/services/collections_service.dart";
 
 extension FilePropsExtn on EnteFile {
@@ -52,11 +53,17 @@ extension FilePropsExtn on EnteFile {
 
   bool get isCollect => uploaderName != null;
 
-  String? get uploaderName => pubMagicMetadata?.uploaderName;
+  String? get uploaderName => pubMmdMightContainKey(uploaderNameKey)
+      ? pubMagicMetadata?.uploaderName
+      : null;
 
-  String? get cameraMake => pubMagicMetadata?.cameraMake;
+  String? get cameraMake => pubMmdMightContainKey(cameraMakeKey)
+      ? pubMagicMetadata?.cameraMake
+      : null;
 
-  String? get cameraModel => pubMagicMetadata?.cameraModel;
+  String? get cameraModel => pubMmdMightContainKey(cameraModelKey)
+      ? pubMagicMetadata?.cameraModel
+      : null;
 
   String? get cameraLabel {
     final make = cameraMake?.trim();
