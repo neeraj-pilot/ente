@@ -3,6 +3,7 @@ import "dart:io";
 
 import "package:dio/dio.dart";
 import "package:ente_network/network.dart";
+import "package:flutter/foundation.dart";
 import "package:locker/services/configuration.dart";
 import "package:locker/services/files/download/file_url.dart";
 import "package:locker/services/files/download/models/task.dart";
@@ -55,22 +56,30 @@ class DownloadManager {
     if (task.isCompleted) {
       final filePath = task.filePath;
       if (filePath == null || !(await File(filePath).exists())) {
+        if (completer.isCompleted) {
+          return completer.future;
+        }
         _logger.warning(
           'Completed file missing for ${task.filename}; restarting download '
           '(${task.bytesDownloaded}/${task.totalBytes} bytes)',
         );
-        task = task.copyWith(
-          status: DownloadStatus.pending,
-          bytesDownloaded: 0,
-          error: null,
-          filePath: null,
+        task = DownloadTask(
+          id: fileId,
+          filename: filename,
+          totalBytes: totalBytes,
         );
         _updateTask(task);
       } else {
+        if (completer.isCompleted) {
+          return completer.future;
+        }
         _logger.info(
           'Download already completed for ${task.filename} (${task.bytesDownloaded}/${task.totalBytes} bytes)',
         );
         final result = DownloadResult(task, true);
+        if (identical(_completers[fileId], completer)) {
+          _completers.remove(fileId);
+        }
         completer.complete(result);
         return result;
       }
@@ -98,18 +107,35 @@ class DownloadManager {
   }
 
   Future<void> cancel(int fileId) async {
+    final completer = _completers[fileId];
     final token = _cancelTokens[fileId];
     if (token != null && !token.isCancelled) {
       token.cancel('cancelled');
     }
 
     final task = _tasks[fileId];
+    DownloadTask? cancelledTask;
     if (task != null) {
       await _deleteFiles(task);
-      _updateTask(task.copyWith(status: DownloadStatus.cancelled));
+      cancelledTask = task.copyWith(status: DownloadStatus.cancelled);
+      _updateTask(cancelledTask);
       _tasks.remove(fileId);
     }
-    _cleanup(fileId);
+    _cleanup(fileId, completer: completer, cancelToken: token);
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(
+        DownloadResult(
+          cancelledTask ??
+              DownloadTask(
+                id: fileId,
+                filename: '',
+                totalBytes: 0,
+                status: DownloadStatus.cancelled,
+              ),
+          false,
+        ),
+      );
+    }
   }
 
   Future<DownloadTask?> getDownload(int fileId) async => _tasks[fileId];
@@ -120,12 +146,14 @@ class DownloadManager {
     DownloadTask task,
     Completer<DownloadResult> completer,
   ) async {
+    CancelToken? cancelToken;
     try {
       task = task.copyWith(status: DownloadStatus.downloading);
       _updateTask(task);
 
-      final cancelToken = CancelToken();
-      _cancelTokens[task.id] = cancelToken;
+      final token = CancelToken();
+      cancelToken = token;
+      _cancelTokens[task.id] = token;
 
       final directory = Configuration.instance.getTempDirectory();
       final basePath = '$directory${task.id}.encrypted';
@@ -151,21 +179,22 @@ class DownloadManager {
       );
       String? downloadUrl;
       for (int i = 0; i < totalChunks; i++) {
-        if (existingChunks[i] || cancelToken.isCancelled) continue;
+        if (existingChunks[i]) continue;
+        if (token.isCancelled) break;
         _logger.info('Downloading chunk ${i + 1} of $totalChunks');
-        downloadUrl ??= await _resolveDownloadUrl(task.id, cancelToken);
+        downloadUrl ??= await _resolveDownloadUrl(task.id, token);
         await _downloadChunk(
           task,
           basePath,
           i,
           totalChunks,
-          cancelToken,
+          token,
           downloadUrl,
         );
         existingChunks[i] = true;
       }
 
-      if (!cancelToken.isCancelled) {
+      if (!token.isCancelled) {
         final finalPath = await _combineChunks(basePath, totalChunks);
         task = task.copyWith(
           status: DownloadStatus.completed,
@@ -173,12 +202,21 @@ class DownloadManager {
           bytesDownloaded: task.totalBytes,
         );
         _updateTask(task);
-        completer.complete(DownloadResult(task, true));
+        if (!completer.isCompleted) {
+          completer.complete(DownloadResult(task, true));
+        }
+      } else if (!completer.isCompleted) {
+        final currentTask =
+            _tasks[task.id] ?? task.copyWith(status: DownloadStatus.cancelled);
+        completer.complete(DownloadResult(currentTask, false));
       }
     } catch (e) {
-      if (e is DioException && e.type == DioExceptionType.cancel) {
-        final currentTask = _tasks[task.id];
-        if (currentTask != null && !completer.isCompleted) {
+      if ((cancelToken?.isCancelled ?? false) ||
+          (e is DioException && e.type == DioExceptionType.cancel)) {
+        if (!completer.isCompleted) {
+          final currentTask =
+              _tasks[task.id] ??
+              task.copyWith(status: DownloadStatus.cancelled);
           completer.complete(DownloadResult(currentTask, false));
         }
         return;
@@ -190,7 +228,7 @@ class DownloadManager {
         completer.complete(DownloadResult(task, false));
       }
     } finally {
-      _cleanup(task.id);
+      _cleanup(task.id, completer: completer, cancelToken: cancelToken);
     }
   }
 
@@ -260,20 +298,33 @@ class DownloadManager {
         ? task.totalBytes - 1
         : (startByte + downloadChunkSize) - 1;
 
-    await _dio.download(
-      downloadUrl,
-      chunkPath,
-      options: Options(
-        headers: {HttpHeaders.rangeHeader: "bytes=$startByte-$endByte"},
-      ),
-      cancelToken: cancelToken,
-      onReceiveProgress: (received, total) async {
-        final updatedTask = task.copyWith(
-          bytesDownloaded: (chunkIndex) * downloadChunkSize + received,
-        );
-        _notifyProgress(updatedTask);
-      },
-    );
+    try {
+      await _dio.download(
+        downloadUrl,
+        chunkPath,
+        options: Options(
+          headers: {HttpHeaders.rangeHeader: "bytes=$startByte-$endByte"},
+        ),
+        cancelToken: cancelToken,
+        deleteOnError: false,
+        onReceiveProgress: (received, total) async {
+          final updatedTask = task.copyWith(
+            bytesDownloaded: (chunkIndex) * downloadChunkSize + received,
+          );
+          _notifyProgress(updatedTask);
+        },
+      );
+    } catch (e) {
+      if (!(e is DioException && e.type == DioExceptionType.cancel)) {
+        try {
+          final chunkFile = File(chunkPath);
+          if (await chunkFile.exists()) {
+            await chunkFile.delete();
+          }
+        } catch (_) {}
+      }
+      rethrow;
+    }
     final chunkFileSize = await File(chunkPath).length();
     task = task.copyWith(
       bytesDownloaded: (chunkIndex) * downloadChunkSize + chunkFileSize,
@@ -320,18 +371,40 @@ class DownloadManager {
     return location;
   }
 
+  @visibleForTesting
+  Future<String> combineChunks(String basePath, int totalChunks) =>
+      _combineChunks(basePath, totalChunks);
+
   Future<String> _combineChunks(String basePath, int totalChunks) async {
     final finalFile = File(basePath);
-    final sink = finalFile.openWrite();
+    final outFile = finalFile.openSync(mode: FileMode.writeOnly);
+    var completed = false;
     try {
       for (int i = 1; i <= totalChunks; i++) {
         final chunkFile = File(_getChunkPath(basePath, i));
-        final bytes = await chunkFile.readAsBytes();
-        sink.add(bytes);
+        await for (final data in chunkFile.openRead()) {
+          await outFile.writeFrom(data);
+        }
+      }
+      await outFile.close();
+      completed = true;
+    } finally {
+      if (!completed) {
+        try {
+          await outFile.close();
+        } catch (_) {}
+        try {
+          if (await finalFile.exists()) {
+            await finalFile.delete();
+          }
+        } catch (_) {}
+      }
+    }
+    for (int i = 1; i <= totalChunks; i++) {
+      final chunkFile = File(_getChunkPath(basePath, i));
+      if (await chunkFile.exists()) {
         await chunkFile.delete();
       }
-    } finally {
-      await sink.close();
     }
     return finalFile.path;
   }
@@ -365,9 +438,17 @@ class DownloadManager {
     }
   }
 
-  void _cleanup(int fileId) {
-    _completers.remove(fileId);
-    _cancelTokens.remove(fileId);
+  void _cleanup(
+    int fileId, {
+    Completer<DownloadResult>? completer,
+    CancelToken? cancelToken,
+  }) {
+    if (completer == null || identical(_completers[fileId], completer)) {
+      _completers.remove(fileId);
+    }
+    if (cancelToken == null || identical(_cancelTokens[fileId], cancelToken)) {
+      _cancelTokens.remove(fileId);
+    }
 
     final stream = _streams[fileId];
     if (stream != null && !stream.hasListener) {
