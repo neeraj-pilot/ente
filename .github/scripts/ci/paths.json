@@ -10,10 +10,11 @@
         "rust/crates/assets/**",
         "rust/crates/cast/**",
         "rust/crates/core/**",
-        "rust/crates/ensu/**",
         "rust/crates/ensu-crypto/**",
+        "rust/crates/ensu/**",
         "rust/crates/image/**",
         "rust/crates/live-photo/**",
+        "rust/crates/primitives/**",
         "rust/tools/codegen/**"
     ],
     "apple-lint": [
@@ -27,11 +28,22 @@
         "rust/crates/assets/**",
         "rust/crates/cast/**",
         "rust/crates/core/**",
-        "rust/crates/ensu/**",
         "rust/crates/ensu-crypto/**",
+        "rust/crates/ensu/**",
         "rust/crates/image/**",
         "rust/crates/live-photo/**",
+        "rust/crates/primitives/**",
         "rust/tools/codegen/**"
+    ],
+    "auth-watch-rust": [
+        ".github/workflows/auth-watch-rust.yml",
+        "mobile/apps/auth/ios/AuthWatchRust/**",
+        "rust/.cargo/config.toml",
+        "rust/Cargo.lock",
+        "rust/Cargo.toml",
+        "rust/bindings/uniffi/auth-watch/**",
+        "rust/crates/auth-watch/**",
+        "rust/crates/primitives/**"
     ],
     "dependency-review": [
         "**/Cargo.lock",
@@ -61,7 +73,10 @@
         "rust/crates/vecdb/**",
         "rust/tools/codegen/**"
     ],
-    "docs-verify-build": [".github/workflows/docs-verify-build.yml", "docs/**"],
+    "docs-verify-build": [
+        ".github/workflows/docs-verify-build.yml",
+        "docs/**"
+    ],
     "ensu-desktop-build": [
         ".github/workflows/ensu-desktop-build.yml",
         "rust/Cargo.lock",
@@ -83,8 +98,10 @@
         "rust/Cargo.lock",
         "rust/Cargo.toml",
         "rust/bindings/frb/**",
+        "rust/bindings/uniffi/auth-watch/**",
         "rust/crates/accounts/**",
         "rust/crates/assets/**",
+        "rust/crates/auth-watch/**",
         "rust/crates/auth/**",
         "rust/crates/cast/**",
         "rust/crates/collections/**",
@@ -98,6 +115,7 @@
         "rust/crates/locker/**",
         "rust/crates/ml/**",
         "rust/crates/photos/**",
+        "rust/crates/primitives/**",
         "rust/crates/vecdb/**",
         "rust/tools/codegen/**"
     ],
@@ -128,8 +146,9 @@
         "rust/crates/live-photo/**",
         "rust/crates/location/**",
         "rust/crates/paste/**",
-        "rust/crates/photos/**",
         "rust/crates/photos-export/**",
+        "rust/crates/photos/**",
+        "rust/crates/primitives/**",
         "rust/crates/test-support/**",
         "rust/crates/vecdb/**"
     ],
@@ -146,7 +165,10 @@
         "rust/**",
         "server/**"
     ],
-    "server-lint": [".github/workflows/server-lint.yml", "server/**"],
+    "server-lint": [
+        ".github/workflows/server-lint.yml",
+        "server/**"
+    ],
     "web-e2e": [
         ".github/actions/restore-rust-target/**",
         ".github/workflows/web-e2e.yml",
@@ -168,6 +190,7 @@
         "rust/crates/location/**",
         "rust/crates/locker/**",
         "rust/crates/photos/**",
+        "rust/crates/primitives/**",
         "rust/crates/test-support/**",
         "rust/crates/vecdb/**",
         "server/**",
@@ -195,6 +218,7 @@
         "rust/crates/paste/**",
         "rust/crates/photobook/**",
         "rust/crates/photos/**",
+        "rust/crates/primitives/**",
         "rust/crates/space/**",
         "rust/crates/vecdb/**",
         "web/**"

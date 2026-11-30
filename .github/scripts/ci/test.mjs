@@ -65,6 +65,17 @@ test("shared build inputs select their consumers", (t) => {
     );
 });
 
+test("Rust primitives select the watch build and every core consumer", (t) => {
+    const selected = select(t, ["rust/crates/primitives/src/lib.rs"]);
+    assert.ok(selected.includes("auth-watch-rust"));
+    for (const job of select(t, ["rust/crates/core/src/lib.rs"])) {
+        assert.ok(selected.includes(job), job);
+    }
+    assert.ok(
+        select(t, ["rust/crates/auth-watch/src/lib.rs"]).includes("mobile-lint"),
+    );
+});
+
 test("path filters cover root files, nested files, and dotfiles", (t) => {
     for (const file of [
         "Cargo.lock",

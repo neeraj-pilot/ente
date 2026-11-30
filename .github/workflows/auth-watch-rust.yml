@@ -1,0 +1,40 @@
+name: "Build (Auth watch Rust)"
+
+on:
+    workflow_call:
+
+permissions:
+    contents: read
+
+jobs:
+    build:
+        runs-on: macos-latest
+        defaults:
+            run:
+                working-directory: rust
+        steps:
+            - name: Checkout
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+            # Older watches are arm64_32, a tier 3 target that needs nightly
+            # build-std. The pin lives in the Xcode build script.
+            - name: Build watchOS slices
+              run: |
+                  toolchain=$(sed -n 's/^TOOLCHAIN=//p' ../mobile/apps/auth/ios/AuthWatchRust/build-rust.sh)
+                  rustup toolchain install "$toolchain" --profile minimal --component rust-src
+                  for target in arm64_32-apple-watchos aarch64-apple-watchos aarch64-apple-watchos-sim; do
+                      sdk=watchos
+                      case "$target" in *-sim) sdk=watchsimulator ;; esac
+                      TARGET_CC=$(xcrun --sdk "$sdk" --find clang) \
+                          TARGET_CFLAGS="-isysroot $(xcrun --sdk "$sdk" --show-sdk-path)" \
+                          cargo "+$toolchain" rustc -Z build-std=std,panic_abort --locked \
+                          -p ente-auth-watch-uniffi --lib --crate-type staticlib --release --target "$target"
+                  done
+
+            - name: Build Wear OS slices
+              run: |
+                  targets="aarch64-linux-android armv7-linux-androideabi x86_64-linux-android"
+                  rustup target add $targets
+                  for target in $targets; do
+                      cargo rustc --locked -p ente-auth-watch-uniffi --lib --crate-type staticlib --release --target "$target"
+                  done
