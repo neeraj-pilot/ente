@@ -7,7 +7,7 @@ pub use code::{Algorithm, Entry, Generator, Snapshot, format_code};
 pub use envelope::{
     Enrollment, Envelope, Kind, MAX_ENVELOPE_BYTES, MAX_SNAPSHOT_BYTES, Receipt, generate_key,
 };
-pub use phone::{Phase, PhoneState, PhoneUpdate, approve, disable, publish, refresh};
+pub use phone::{Phase, PhoneState, PhoneUpdate, SeenStatus, approve, disable, publish, refresh};
 pub use watch::{WatchRead, WatchStatus, read, should_store};
 
 #[derive(thiserror::Error, Debug, PartialEq, Eq)]

@@ -12,6 +12,8 @@ pub enum Phase {
     Retiring,
     Disabled,
     Failed,
+    Replacement,
+    Ambiguous,
 }
 
 /// What the phone keeps between runs. It is stored as opaque bytes by the
@@ -56,6 +58,10 @@ impl Record {
         })
     }
 
+    fn kind(&self) -> Option<Kind> {
+        self.envelope().ok().map(|envelope| envelope.kind())
+    }
+
     fn latest_revision(&self) -> Result<u64> {
         let envelope = self.envelope()?.revision();
         Ok(envelope.max(self.receipt.as_ref().map_or(0, |receipt| receipt.revision)))
@@ -85,8 +91,16 @@ fn next(revision: u64) -> Result<u64> {
     revision.checked_add(1).ok_or(Error::InvalidData)
 }
 
+/// A watch status the phone has seen, and whether that watch is connected
+/// now. A phone can know several watches; an iPhone sees only its paired one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeenStatus {
+    pub connected: bool,
+    pub data: Vec<u8>,
+}
+
 /// The phone's view after a refresh. `record` is what the platform must store
-/// (`None` means delete it) and `envelope` is what it must offer the watch.
+/// and `envelope` is what it must offer the watches; `None` means delete it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhoneState {
     pub phase: Phase,
@@ -101,58 +115,44 @@ pub struct PhoneUpdate {
     pub state: PhoneState,
 }
 
-/// Reads the stored record, applies the watch's latest status, and decides
-/// the phase. A vault epoch change clears what the watch holds.
-pub fn refresh(record: Option<&[u8]>, epoch: &str, status: Option<&[u8]>) -> Result<PhoneUpdate> {
-    let mut record = read(record, epoch)?;
-    let Ok(status) = status.map(WatchStatus::decode).transpose() else {
-        return update(record, None, true);
-    };
-    if let (Some(current), Some(receipt)) =
-        (&record, status.as_ref().and_then(|s| s.receipt.clone()))
-    {
-        record = Some(acknowledge(current, receipt, epoch)?);
-    }
-    if record.is_none()
-        && let Some(watch) = &status
-        && let (Some(enrollment), Some(receipt)) = (&watch.enrollment, &watch.receipt)
-        && receipt.enrollment == enrollment.id()
-    {
-        record = Some(start(
-            enrollment.clone(),
-            Some(receipt),
-            epoch,
-            Kind::Retire,
-        )?);
-    }
-    update(record, status, false)
+struct Seen {
+    connected: bool,
+    status: WatchStatus,
 }
 
-/// Starts syncing to the enrollment the watch is asking to have approved.
+/// Reads the stored record, applies the watches' receipts, and decides the
+/// phase. A vault epoch change clears what the watch holds.
+pub fn refresh(record: Option<&[u8]>, epoch: &str, statuses: &[SeenStatus]) -> Result<PhoneUpdate> {
+    let (record, seen) = prepare(record, epoch, statuses)?;
+    update(record, &seen)
+}
+
+/// Starts syncing to the watch asking to be approved.
 pub fn approve(
     record: Option<&[u8]>,
     epoch: &str,
-    status: &[u8],
+    statuses: &[SeenStatus],
     enrollment_id: &str,
 ) -> Result<PhoneUpdate> {
-    let status = WatchStatus::decode(status)?;
-    let enrollment = status
-        .enrollment
-        .clone()
-        .filter(|enrollment| enrollment.id() == enrollment_id)
-        .ok_or(Error::WrongEnrollment)?;
-    if read(record, epoch)?.map(|record| record.enrollment) == Some(enrollment.clone()) {
+    let (record, seen) = prepare(record, epoch, statuses)?;
+    let current = update(record, &seen)?;
+    if current.state.phase != Phase::Approval
+        || current.state.request_id.as_deref() != Some(enrollment_id)
+    {
         return Err(Error::WrongEnrollment);
     }
-    let record = start(enrollment, status.receipt.as_ref(), epoch, Kind::Snapshot)?;
-    update(Some(record), Some(status), false)
+    let watch = requested(read(current.record.as_deref(), epoch)?.as_ref(), &seen)
+        .ok_or(Error::WrongEnrollment)?;
+    let enrollment = watch.enrollment.clone().ok_or(Error::WrongEnrollment)?;
+    let record = start(enrollment, watch.receipt.as_ref(), epoch, Kind::Snapshot)?;
+    update(Some(record), &seen)
 }
 
 /// Encrypts the current codes for the approved watch.
 pub fn publish(
     record: Option<&[u8]>,
     epoch: &str,
-    status: &[u8],
+    statuses: &[SeenStatus],
     snapshot: &[u8],
     enrollment_id: &str,
     vault_epoch: &str,
@@ -160,11 +160,12 @@ pub fn publish(
     if epoch != vault_epoch {
         return Err(Error::StaleVault);
     }
-    let status = WatchStatus::decode(status)?;
-    let previous = read(record, epoch)?
+    let (record, seen) = prepare(record, epoch, statuses)?;
+    let current = update(record.clone(), &seen)?;
+    let previous = record
         .filter(|record| {
             record.enrollment.id() == enrollment_id
-                && status.enrollment.as_ref().map(Enrollment::id).as_deref() == Some(enrollment_id)
+                && current.state.request_id.as_deref() == Some(enrollment_id)
         })
         .ok_or(Error::WrongEnrollment)?;
     let record = replace(
@@ -173,12 +174,18 @@ pub fn publish(
         epoch,
         Kind::Snapshot,
     )?;
-    update(Some(record), Some(status), false)
+    update(Some(record), &seen)
 }
 
 /// Tells the watch to delete its codes and key.
-pub fn disable(record: Option<&[u8]>, epoch: &str, enrollment_id: &str) -> Result<PhoneUpdate> {
-    let previous = read(record, epoch)?
+pub fn disable(
+    record: Option<&[u8]>,
+    epoch: &str,
+    statuses: &[SeenStatus],
+    enrollment_id: &str,
+) -> Result<PhoneUpdate> {
+    let (record, seen) = prepare(record, epoch, statuses)?;
+    let previous = record
         .filter(|record| record.enrollment.id() == enrollment_id)
         .ok_or(Error::WrongEnrollment)?;
     let record = if previous.envelope()?.kind() == Kind::Retire {
@@ -186,7 +193,80 @@ pub fn disable(record: Option<&[u8]>, epoch: &str, enrollment_id: &str) -> Resul
     } else {
         replace(&previous, &Snapshot::default(), epoch, Kind::Retire)?
     };
-    update(Some(record), None, false)
+    update(Some(record), &seen)
+}
+
+fn prepare(
+    record: Option<&[u8]>,
+    epoch: &str,
+    statuses: &[SeenStatus],
+) -> Result<(Option<Record>, Vec<Seen>)> {
+    let seen: Vec<Seen> = statuses
+        .iter()
+        .filter_map(|seen| {
+            WatchStatus::decode(&seen.data).ok().map(|status| Seen {
+                connected: seen.connected,
+                status,
+            })
+        })
+        .collect();
+    let mut record = read(record, epoch)?;
+    for receipt in seen.iter().filter_map(|seen| seen.status.receipt.clone()) {
+        if let Some(current) = &record {
+            record = Some(acknowledge(current, receipt, epoch)?);
+        }
+    }
+    if record.is_none()
+        && let Some(watch) = requested(None, &seen)
+        && let (Some(enrollment), Some(receipt)) = (&watch.enrollment, &watch.receipt)
+    {
+        record = Some(start(
+            enrollment.clone(),
+            Some(receipt),
+            epoch,
+            Kind::Retire,
+        )?);
+    }
+    Ok((record, seen))
+}
+
+/// The watch the phone is dealing with: the synced one if it is connected,
+/// else the only connected watch asking to pair.
+fn requested<'a>(record: Option<&Record>, seen: &'a [Seen]) -> Option<&'a WatchStatus> {
+    let retired = record.is_some_and(|record| record.kind() == Some(Kind::Retire));
+    let approved = record
+        .filter(|_| !retired)
+        .map(|record| record.enrollment.id());
+    let retiring = record
+        .filter(|_| retired)
+        .map(|record| record.enrollment.id());
+    let id = |status: &WatchStatus| status.enrollment.as_ref().map(Enrollment::id);
+    let candidates = candidates(seen, retiring.as_deref());
+    seen.iter()
+        .find(|seen| seen.connected && approved.is_some() && id(&seen.status) == approved)
+        .map(|seen| &seen.status)
+        .or_else(|| (candidates.len() == 1).then(|| candidates[0]))
+        .or_else(|| {
+            seen.iter()
+                .find(|seen| {
+                    candidates.is_empty() && approved.is_some() && id(&seen.status) == approved
+                })
+                .map(|seen| &seen.status)
+        })
+}
+
+fn candidates<'a>(seen: &'a [Seen], retiring: Option<&str>) -> Vec<&'a WatchStatus> {
+    let mut ids = Vec::new();
+    seen.iter()
+        .filter(|seen| seen.connected)
+        .filter_map(|seen| {
+            let id = seen.status.enrollment.as_ref()?.id();
+            (Some(id.as_str()) != retiring && !ids.contains(&id)).then(|| {
+                ids.push(id);
+                &seen.status
+            })
+        })
+        .collect()
 }
 
 fn read(record: Option<&[u8]>, epoch: &str) -> Result<Option<Record>> {
@@ -268,62 +348,72 @@ fn acknowledge(record: &Record, receipt: Receipt, epoch: &str) -> Result<Record>
     Ok(record)
 }
 
-fn update(
-    record: Option<Record>,
-    status: Option<WatchStatus>,
-    invalid: bool,
-) -> Result<PhoneUpdate> {
-    let kind = record
-        .as_ref()
-        .map(Record::envelope)
-        .transpose()?
-        .map(|envelope| envelope.kind());
+fn update(record: Option<Record>, seen: &[Seen]) -> Result<PhoneUpdate> {
+    let kind = record.as_ref().and_then(Record::kind);
     let delivered = record
         .as_ref()
         .map(Record::delivered)
         .transpose()?
         .unwrap_or(false);
-    let watch_enrollment = status
-        .as_ref()
-        .and_then(|status| status.enrollment.as_ref());
-    let phase = if invalid || status.as_ref().is_some_and(|status| status.storage_error) {
+    let watch = requested(record.as_ref(), seen);
+    let watch_id = watch.and_then(|watch| watch.enrollment.as_ref().map(Enrollment::id));
+    let record_id = record.as_ref().map(|record| record.enrollment.id());
+    let retiring = record_id.as_deref().filter(|_| kind == Some(Kind::Retire));
+    let record_seen = |id: &str| {
+        seen.iter().any(|seen| {
+            seen.status
+                .enrollment
+                .as_ref()
+                .map(Enrollment::id)
+                .as_deref()
+                == Some(id)
+        })
+    };
+    let erased = seen.iter().any(|seen| {
+        seen.connected && seen.status.enrollment.is_none() && seen.status.receipt.is_none()
+    });
+    let storage_failed = match watch {
+        Some(watch) => watch.storage_error,
+        None => seen
+            .iter()
+            .any(|seen| seen.connected && seen.status.storage_error),
+    };
+    let phase = if storage_failed {
         Phase::Failed
-    } else if status
-        .as_ref()
-        .is_some_and(|status| status.enrollment.is_none() && status.receipt.is_none())
+    } else if watch.is_none() && candidates(seen, retiring).len() > 1 {
+        Phase::Ambiguous
+    } else if let Some(watch_id) = &watch_id
+        && Some(watch_id) != record_id.as_ref()
     {
-        if kind == Some(Kind::Retire) {
-            Phase::Disabled
-        } else {
-            Phase::Setup
+        match (&record_id, kind) {
+            (Some(id), Some(Kind::Snapshot)) if record_seen(id) => Phase::Replacement,
+            _ => Phase::Approval,
         }
-    } else if let Some(enrollment) = watch_enrollment
-        && record.as_ref().map(|record| &record.enrollment) != Some(enrollment)
-    {
-        Phase::Approval
     } else if kind == Some(Kind::Retire) {
-        if delivered {
+        if delivered || erased {
             Phase::Disabled
         } else {
             Phase::Retiring
         }
-    } else if watch_enrollment.is_some() {
-        if delivered {
+    } else if record.is_some() {
+        if delivered && watch_id == record_id {
             Phase::Synced
         } else {
             Phase::Pending
         }
-    } else if record.is_none() {
-        Phase::Setup
     } else {
-        Phase::Pending
+        Phase::Setup
     };
+    let envelope = record
+        .as_ref()
+        .filter(|_| !(kind == Some(Kind::Retire) && delivered))
+        .map(|record| record.envelope.clone());
     Ok(PhoneUpdate {
         state: PhoneState {
             phase,
-            enrollment_id: record.as_ref().map(|record| record.enrollment.id()),
-            request_id: watch_enrollment.map(Enrollment::id),
-            envelope: record.as_ref().map(|record| record.envelope.clone()),
+            enrollment_id: record_id,
+            request_id: watch_id,
+            envelope,
         },
         record: record.as_ref().map(Record::encode).transpose()?,
     })
@@ -348,11 +438,14 @@ mod tests {
             }
         }
 
-        fn status(&self) -> Vec<u8> {
-            watch_read(Some(&self.key), self.stored.as_deref())
-                .unwrap()
-                .status(false)
-                .unwrap()
+        fn status(&self) -> Vec<SeenStatus> {
+            vec![SeenStatus {
+                connected: true,
+                data: watch_read(Some(&self.key), self.stored.as_deref())
+                    .unwrap()
+                    .status(false)
+                    .unwrap(),
+            }]
         }
 
         fn receive(&mut self, update: &PhoneUpdate) {
@@ -383,7 +476,7 @@ mod tests {
     #[test]
     fn pairs_syncs_and_retires() {
         let mut watch = Watch::new();
-        let mut phone = refresh(None, "e1", Some(&watch.status())).unwrap();
+        let mut phone = refresh(None, "e1", &watch.status()).unwrap();
         assert_eq!(phone.state.phase, Phase::Approval);
 
         let id = phone.state.request_id.clone().unwrap();
@@ -401,7 +494,7 @@ mod tests {
 
         watch.receive(&phone);
         assert_eq!(watch.codes(), ["1", "2"]);
-        phone = refresh(phone.record.as_deref(), "e1", Some(&watch.status())).unwrap();
+        phone = refresh(phone.record.as_deref(), "e1", &watch.status()).unwrap();
         assert_eq!(phone.state.phase, Phase::Synced);
 
         let unchanged = publish(
@@ -415,17 +508,17 @@ mod tests {
         .unwrap();
         assert_eq!(unchanged.record, phone.record);
 
-        phone = disable(phone.record.as_deref(), "e1", &id).unwrap();
+        phone = disable(phone.record.as_deref(), "e1", &watch.status(), &id).unwrap();
         watch.receive(&phone);
         assert!(watch.codes().is_empty());
-        phone = refresh(phone.record.as_deref(), "e1", Some(&watch.status())).unwrap();
+        phone = refresh(phone.record.as_deref(), "e1", &watch.status()).unwrap();
         assert_eq!(phone.state.phase, Phase::Disabled);
     }
 
     #[test]
     fn vault_change_clears_the_watch() {
         let mut watch = Watch::new();
-        let mut phone = refresh(None, "e1", Some(&watch.status())).unwrap();
+        let mut phone = refresh(None, "e1", &watch.status()).unwrap();
         let id = phone.state.request_id.clone().unwrap();
         phone = approve(phone.record.as_deref(), "e1", &watch.status(), &id).unwrap();
         phone = publish(
@@ -450,8 +543,46 @@ mod tests {
             ),
             Err(Error::StaleVault)
         );
-        phone = refresh(phone.record.as_deref(), "e2", Some(&watch.status())).unwrap();
+        phone = refresh(phone.record.as_deref(), "e2", &watch.status()).unwrap();
         watch.receive(&phone);
         assert!(watch.codes().is_empty());
+    }
+
+    #[test]
+    fn two_new_watches_are_ambiguous() {
+        let first = Watch::new();
+        let second = Watch::new();
+        let statuses = [first.status(), second.status()].concat();
+        let phone = refresh(None, "e1", &statuses).unwrap();
+        assert_eq!(phone.state.phase, Phase::Ambiguous);
+        assert_eq!(phone.state.request_id, None);
+    }
+
+    #[test]
+    fn a_second_watch_waits_while_the_first_is_known() {
+        let mut first = Watch::new();
+        let mut phone = refresh(None, "e1", &first.status()).unwrap();
+        let id = phone.state.request_id.clone().unwrap();
+        phone = approve(phone.record.as_deref(), "e1", &first.status(), &id).unwrap();
+        first.receive(&phone);
+
+        let second = Watch::new();
+        let mut known = first.status();
+        known[0].connected = false;
+        let statuses = [known, second.status()].concat();
+        let replacement = refresh(phone.record.as_deref(), "e1", &statuses).unwrap();
+        assert_eq!(replacement.state.phase, Phase::Replacement);
+        assert!(
+            approve(
+                phone.record.as_deref(),
+                "e1",
+                &statuses,
+                replacement.state.request_id.as_deref().unwrap()
+            )
+            .is_err()
+        );
+
+        let alone = refresh(phone.record.as_deref(), "e1", &second.status()).unwrap();
+        assert_eq!(alone.state.phase, Phase::Approval);
     }
 }

@@ -1,0 +1,15 @@
+[package]
+name = "ente-auth-watch-uniffi"
+edition.workspace = true
+
+[lib]
+name = "ente_auth_watch"
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+ente-auth-watch.workspace = true
+thiserror.workspace = true
+uniffi.workspace = true
+
+[lints]
+workspace = true

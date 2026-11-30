@@ -2496,6 +2496,7 @@ name = "ente-auth-frb"
 version = "0.0.0"
 dependencies = [
  "ente-auth",
+ "ente-auth-watch",
  "ente-frb-lib",
  "flutter_rust_bridge",
 ]
@@ -2519,6 +2520,15 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ente-auth-watch-uniffi"
+version = "0.0.0"
+dependencies = [
+ "ente-auth-watch",
+ "thiserror 2.0.21",
+ "uniffi",
 ]
 
 [[package]]
