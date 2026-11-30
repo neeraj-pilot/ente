@@ -27,6 +27,7 @@ members = [
     "crates/accounts",
     "crates/assets",
     "crates/auth",
+    "crates/auth-watch",
     "crates/cast",
     "crates/collections",
     "crates/contacts",
@@ -66,6 +67,7 @@ dirs = "7.0.0"
 ente-accounts = { path = "crates/accounts" }
 ente-assets = { path = "crates/assets" }
 ente-auth = { path = "crates/auth" }
+ente-auth-watch = { path = "crates/auth-watch" }
 ente-cast = { path = "crates/cast" }
 ente-collections = { path = "crates/collections" }
 ente-contacts = { path = "crates/contacts" }

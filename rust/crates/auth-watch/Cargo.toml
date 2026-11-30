@@ -1,0 +1,16 @@
+[package]
+name = "ente-auth-watch"
+edition.workspace = true
+
+[dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
+ente-primitives.workspace = true
+flate2.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

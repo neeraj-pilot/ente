@@ -2508,6 +2508,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ente-auth-watch"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "ente-primitives",
+ "flate2",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ente-cast"
 version = "0.0.0"
 dependencies = [
