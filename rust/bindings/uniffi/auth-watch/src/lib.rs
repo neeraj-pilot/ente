@@ -163,3 +163,71 @@ pub fn code(entry: Entry, unix_seconds: u64) -> Result<String, WatchError> {
 pub fn format_code(code: String) -> String {
     watch::format_code(&code)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SNAPSHOT: &[u8] = br#"{"entries":[{"id":"7","issuer":"Ente","account":"a","secret":"MTIzNDU2Nzg5MDEyMzQ1Njc4OTA=","generator":"totp","algorithm":"sha1","digits":6,"period":30,"pinned":false,"tags":[]}]}"#;
+
+    fn seen(status: Vec<u8>) -> Vec<watch::SeenStatus> {
+        vec![watch::SeenStatus {
+            connected: true,
+            data: status,
+        }]
+    }
+
+    #[test]
+    fn follows_a_phone_through_pairing_sync_and_retire() {
+        let key = generate_key();
+        let mut stored = None;
+        let mut status = read_watch(Some(key.secret.clone()), None).unwrap().status;
+        let mut phone = watch::refresh(None, "e", &seen(status.clone())).unwrap();
+        assert_eq!(
+            phone.state.request_id.as_deref(),
+            Some(key.enrollment_id.as_str())
+        );
+
+        phone = watch::approve(
+            phone.record.as_deref(),
+            "e",
+            &seen(status.clone()),
+            &key.enrollment_id,
+        )
+        .unwrap();
+        phone = watch::publish(
+            phone.record.as_deref(),
+            "e",
+            &seen(status.clone()),
+            SNAPSHOT,
+            &key.enrollment_id,
+            "e",
+        )
+        .unwrap();
+        let envelope = phone.state.envelope.clone().unwrap();
+        assert!(should_store(Some(key.secret.clone()), stored.clone(), envelope.clone()).unwrap());
+        stored = Some(envelope);
+
+        let read = read_watch(Some(key.secret.clone()), stored.clone()).unwrap();
+        let entry = read.entries.into_iter().next().unwrap();
+        assert_eq!(code(entry, 59).unwrap(), "287082");
+        status = read.status;
+        phone = watch::refresh(phone.record.as_deref(), "e", &seen(status.clone())).unwrap();
+        assert_eq!(phone.state.phase, watch::Phase::Synced);
+
+        phone = watch::disable(
+            phone.record.as_deref(),
+            "e",
+            &seen(status),
+            &key.enrollment_id,
+        )
+        .unwrap();
+        let retire = phone.state.envelope.clone().unwrap();
+        assert!(should_store(Some(key.secret.clone()), stored, retire.clone()).unwrap());
+        let read = read_watch(Some(key.secret), Some(retire)).unwrap();
+        assert!(read.remove_key && read.enrollment_id.is_none() && read.entries.is_empty());
+        phone = watch::refresh(phone.record.as_deref(), "e", &seen(read.status)).unwrap();
+        assert_eq!(phone.state.phase, watch::Phase::Disabled);
+        assert_eq!(phone.state.envelope, None);
+    }
+}

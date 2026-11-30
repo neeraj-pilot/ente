@@ -12,6 +12,7 @@ pub enum WatchPhase {
     Ambiguous,
 }
 
+#[derive(Debug)]
 pub enum WatchPhoneError {
     InvalidData,
     PayloadTooLarge,
@@ -120,4 +121,68 @@ fn convert(update: watch::Result<watch::PhoneUpdate>) -> Result<WatchPhoneUpdate
         request_id: update.state.request_id,
         envelope: update.state.envelope,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SNAPSHOT: &[u8] = br#"{"entries":[{"id":"7","issuer":"Ente","account":"a","secret":"MTIzNDU2Nzg5MDEyMzQ1Njc4OTA=","generator":"totp","algorithm":"sha1","digits":6,"period":30,"pinned":false,"tags":[]}]}"#;
+
+    fn seen(status: &[u8]) -> Vec<WatchSeenStatus> {
+        vec![WatchSeenStatus {
+            connected: true,
+            data: status.to_vec(),
+        }]
+    }
+
+    #[test]
+    fn drives_a_watch_through_pairing_sync_and_retire() {
+        let (key, enrollment) = watch::generate_key();
+        let id = enrollment.id();
+        let status = watch::read(Some(&key), None)
+            .unwrap()
+            .status(false)
+            .unwrap();
+        let phone = watch_refresh(None, "e".into(), seen(&status)).unwrap();
+        assert!(matches!(phone.phase, WatchPhase::Approval));
+
+        let phone = watch_approve(phone.record, "e".into(), seen(&status), id.clone()).unwrap();
+        assert!(matches!(
+            watch_publish(
+                phone.record.clone(),
+                "e".into(),
+                seen(&status),
+                SNAPSHOT.to_vec(),
+                id.clone(),
+                "old".into()
+            ),
+            Err(WatchPhoneError::StaleVault)
+        ));
+        let phone = watch_publish(
+            phone.record,
+            "e".into(),
+            seen(&status),
+            SNAPSHOT.to_vec(),
+            id.clone(),
+            "e".into(),
+        )
+        .unwrap();
+        let envelope = phone.envelope.unwrap();
+        let read = watch::read(Some(&key), Some(&envelope)).unwrap();
+        assert_eq!(read.snapshot.entries.len(), 1);
+        let status = read.status(false).unwrap();
+        let phone = watch_refresh(phone.record, "e".into(), seen(&status)).unwrap();
+        assert!(matches!(phone.phase, WatchPhase::Synced));
+
+        let phone = watch_disable(phone.record, "e".into(), seen(&status), id).unwrap();
+        let retire = phone.envelope.unwrap();
+        let status = watch::read(Some(&key), Some(&retire))
+            .unwrap()
+            .status(false)
+            .unwrap();
+        let phone = watch_refresh(phone.record, "e".into(), seen(&status)).unwrap();
+        assert!(matches!(phone.phase, WatchPhase::Disabled));
+        assert!(phone.envelope.is_none());
+    }
 }
