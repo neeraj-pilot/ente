@@ -44,6 +44,7 @@ members = [
     "crates/photobook",
     "crates/photos",
     "crates/photos-export",
+    "crates/primitives",
     "crates/space",
     "crates/test-support",
     "crates/vecdb",
@@ -69,6 +70,7 @@ ente-cast = { path = "crates/cast" }
 ente-collections = { path = "crates/collections" }
 ente-contacts = { path = "crates/contacts" }
 ente-core = { path = "crates/core" }
+ente-primitives = { path = "crates/primitives" }
 ente-ensu = { path = "crates/ensu" }
 ente-ensu-crypto = { path = "crates/ensu-crypto" }
 ente-exif = { path = "crates/exif" }

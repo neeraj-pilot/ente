@@ -14,6 +14,9 @@ pub enum Error {
     #[error(transparent)]
     Crypto(#[from] crypto::Error),
 
+    #[error(transparent)]
+    Hpke(#[from] hpke::Error),
+
     #[error("Invalid cast payload: {0}")]
     Payload(#[from] serde_json::Error),
 }

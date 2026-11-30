@@ -2,7 +2,21 @@ use hpke::{Deserializable, Kem as HpkeKem, OpModeR, OpModeS, Serializable};
 use subtle::ConstantTimeEq;
 use zeroize::ZeroizeOnDrop;
 
-use crate::crypto::{Error, Result, fill_random};
+#[derive(thiserror::Error, Debug)]
+pub enum Error {
+    #[error("Invalid key length: expected {expected}, got {actual}")]
+    InvalidKeyLength { expected: usize, actual: usize },
+    #[error("Invalid public key")]
+    InvalidPublicKey,
+    #[error("Ciphertext too short: minimum {minimum}, got {actual}")]
+    CiphertextTooShort { minimum: usize, actual: usize },
+    #[error("Encryption failed")]
+    EncryptionFailed,
+    #[error("Decryption failed")]
+    DecryptionFailed,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
 
 type Aead = ::hpke::aead::ChaCha20Poly1305;
 type Kdf = ::hpke::kdf::HkdfSha256;
@@ -22,7 +36,7 @@ impl PublicKey {
             });
         }
         <Kem as HpkeKem>::PublicKey::from_bytes(bytes).map_err(|_| Error::InvalidPublicKey)?;
-        Ok(Self(bytes.try_into()?))
+        Ok(Self(bytes.try_into().map_err(|_| Error::InvalidPublicKey)?))
     }
 
     pub fn as_bytes(&self) -> &[u8; Self::BYTES] {
@@ -47,7 +61,11 @@ impl SecretKey {
 
     pub fn generate() -> Self {
         let mut bytes = [0u8; Self::BYTES];
-        fill_random(&mut bytes);
+        #[expect(
+            clippy::expect_used,
+            reason = "Stop if the OS cannot supply cryptographic randomness"
+        )]
+        getrandom::fill(&mut bytes).expect("failed to generate random bytes");
         Self(bytes)
     }
 
@@ -188,7 +206,7 @@ mod tests {
         // Generated with Go 1.26's crypto/hpke and private-key bytes 0..31.
         let secret_key = SecretKey::from_bytes(std::array::from_fn(|i| i as u8));
         let ciphertext = base64::engine::general_purpose::STANDARD
-            .decode(include_str!("../../tests/data/hpke_go.sealed.b64").trim())
+            .decode(include_str!("../tests/data/hpke_go.sealed.b64").trim())
             .unwrap();
 
         assert_eq!(

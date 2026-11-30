@@ -3,7 +3,7 @@ use sha1::Sha1;
 use sha2::{Sha256, Sha512};
 use zeroize::Zeroizing;
 
-use crate::crypto::SecretVec;
+use crate::secret::SecretVec;
 
 #[derive(thiserror::Error, Debug)]
 pub enum Error {

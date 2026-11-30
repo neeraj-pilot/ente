@@ -4,7 +4,7 @@ pub mod error;
 pub mod http;
 pub mod id;
 pub mod io;
-pub mod otp;
+pub use ente_primitives::otp;
 mod session;
 pub mod urls;
 

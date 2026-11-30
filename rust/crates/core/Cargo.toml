@@ -3,6 +3,7 @@ name = "ente-core"
 edition.workspace = true
 
 [dependencies]
+ente-primitives.workspace = true
 argon2.workspace = true
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 blake2b_simd = "1.0.5"

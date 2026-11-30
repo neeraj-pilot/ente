@@ -2626,6 +2626,7 @@ dependencies = [
  "chacha20poly1305",
  "crypto_secretbox",
  "crypto_secretstream",
+ "ente-primitives",
  "futures-core",
  "getrandom 0.4.3",
  "gloo-timers",
@@ -3039,6 +3040,21 @@ name = "ente-prelogin-wasm"
 version = "0.0.0"
 dependencies = [
  "ente-wasm-lib",
+]
+
+[[package]]
+name = "ente-primitives"
+version = "0.0.0"
+dependencies = [
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "hmac 0.13.0",
+ "hpke",
+ "sha1 0.11.0",
+ "sha2 0.11.1",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
