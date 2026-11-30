@@ -93,6 +93,7 @@ class FilesDB with SqlDbBase {
     ...createEntityDataTable(),
     ...addAddedTime(),
     ...addFileMaterializationOrderIndex(),
+    ...addUploadedFileIDIndex(),
   ];
 
   static const List<String> _columnNames = [
@@ -419,6 +420,15 @@ class FilesDB with SqlDbBase {
     ];
   }
 
+  static List<String> addUploadedFileIDIndex() {
+    return [
+      '''
+        CREATE INDEX IF NOT EXISTS uploaded_file_id_index
+        ON $filesTable($columnUploadedFileID);
+      ''',
+    ];
+  }
+
   Future<void> clearTable() async {
     final db = await instance.sqliteAsyncDB;
     await db.execute('DELETE FROM $filesTable');
@@ -577,9 +587,11 @@ class FilesDB with SqlDbBase {
 
   Future<Set<int>> getUploadedFileIDs(int collectionID) async {
     final db = await instance.sqliteAsyncDB;
+    final where = collectionID != -1
+        ? '$columnCollectionID = ? AND $columnCollectionID != -1 AND $columnUploadedFileID IS NOT NULL AND $columnUploadedFileID != -1'
+        : '$columnCollectionID = ? AND ($columnUploadedFileID IS NOT NULL AND $columnUploadedFileID IS NOT -1)';
     final results = await db.getAll(
-      'SELECT $columnUploadedFileID FROM $filesTable'
-      ' WHERE $columnCollectionID = ? AND ($columnUploadedFileID IS NOT NULL AND $columnUploadedFileID IS NOT -1)',
+      'SELECT $columnUploadedFileID FROM $filesTable WHERE $where',
       [collectionID],
     );
     final ids = <int>{};
@@ -613,10 +625,13 @@ class FilesDB with SqlDbBase {
             : i + maxInParams;
         final chunk = fileIDs.sublist(i, end);
         final placeholders = List.filled(chunk.length, '?').join(',');
+        final cidUidFilter = (collectionID != -1 && !chunk.contains(-1))
+            ? ' AND $columnCollectionID != -1 AND $columnUploadedFileID != -1'
+            : '';
         final results = await db.getAll(
           'SELECT $columnUploadedFileID FROM $filesTable '
           'WHERE $columnCollectionID = ? '
-          'AND $columnUploadedFileID IN ($placeholders)',
+          'AND $columnUploadedFileID IN ($placeholders)$cidUidFilter',
           [collectionID, ...chunk],
         );
         for (final row in results) {
@@ -633,9 +648,11 @@ class FilesDB with SqlDbBase {
     int collectionID,
   ) async {
     final db = await instance.sqliteAsyncDB;
+    final where = collectionID != -1
+        ? '$columnCollectionID = ? AND $columnCollectionID != -1 AND $columnUploadedFileID IS NOT NULL AND $columnUploadedFileID != -1'
+        : '$columnCollectionID = ? AND ($columnUploadedFileID IS NOT NULL AND $columnUploadedFileID IS NOT -1)';
     final results = await db.getAll(
-      'SELECT $columnUploadedFileID, $columnHash FROM $filesTable'
-      ' WHERE $columnCollectionID = ? AND ($columnUploadedFileID IS NOT NULL AND $columnUploadedFileID IS NOT -1)',
+      'SELECT $columnUploadedFileID, $columnHash FROM $filesTable WHERE $where',
       [collectionID],
     );
     final ids = <int>{};
@@ -843,11 +860,14 @@ class FilesDB with SqlDbBase {
 
     final db = await instance.sqliteAsyncDB;
     final placeholders = fileIDs.map((_) => '?').join(',');
+    final cidUidFilter = (collectionID != -1 && !fileIDs.contains(-1))
+        ? ' AND $columnCollectionID != -1 AND $columnUploadedFileID != -1'
+        : '';
     final query =
         '''
       SELECT * FROM $filesTable
       WHERE $columnUploadedFileID IN ($placeholders)
-        AND $columnCollectionID = ?
+        AND $columnCollectionID = ?$cidUidFilter
     ''';
 
     final results = await db.getAll(query, [...fileIDs, collectionID]);
@@ -1510,12 +1530,16 @@ class FilesDB with SqlDbBase {
     int collectionID,
     List<int> uploadedFileIDs,
   ) async {
+    if (uploadedFileIDs.isEmpty) return 0;
     final db = await instance.sqliteAsyncDB;
+    final cidUidFilter = (collectionID != -1 && !uploadedFileIDs.contains(-1))
+        ? ' AND $columnCollectionID != -1 AND $columnUploadedFileID != -1'
+        : '';
     return db.writeTransaction((tx) async {
       await tx.execute(
         '''
       DELETE FROM $filesTable
-      WHERE $columnCollectionID = ? AND $columnUploadedFileID IN (${uploadedFileIDs.join(', ')});
+      WHERE $columnCollectionID = ? AND $columnUploadedFileID IN (${uploadedFileIDs.join(', ')})$cidUidFilter;
     ''',
         [collectionID],
       );
@@ -1526,10 +1550,12 @@ class FilesDB with SqlDbBase {
 
   Future<int> collectionFileCount(int collectionID) async {
     final db = await instance.sqliteAsyncDB;
-    final row = await db.get(
-      'SELECT COUNT(*) FROM $filesTable where $columnCollectionID = '
-      '$collectionID AND $columnUploadedFileID IS NOT -1',
-    );
+    final where = collectionID != -1
+        ? '$columnCollectionID = ? AND $columnCollectionID != -1 AND $columnUploadedFileID IS NOT NULL AND $columnUploadedFileID != -1'
+        : '$columnCollectionID = ? AND $columnUploadedFileID IS NOT -1';
+    final row = await db.get('SELECT COUNT(*) FROM $filesTable WHERE $where', [
+      collectionID,
+    ]);
     return row['COUNT(*)'] as int;
   }
 
@@ -1565,12 +1591,16 @@ class FilesDB with SqlDbBase {
   }
 
   Future<void> removeFromCollection(int collectionID, List<int> fileIDs) async {
+    if (fileIDs.isEmpty) return;
     final db = await instance.sqliteAsyncDB;
     final inParam = fileIDs.join(',');
+    final cidUidFilter = (collectionID != -1 && !fileIDs.contains(-1))
+        ? ' AND $columnCollectionID != -1 AND $columnUploadedFileID != -1'
+        : '';
     await db.execute(
       '''
       DELETE FROM $filesTable
-      WHERE $columnCollectionID = ? AND $columnUploadedFileID IN ($inParam);
+      WHERE $columnCollectionID = ? AND $columnUploadedFileID IN ($inParam)$cidUidFilter;
       ''',
       [collectionID],
     );
@@ -1615,9 +1645,8 @@ class FilesDB with SqlDbBase {
       SELECT $columnCollectionID, MAX($columnCreationTime) AS max_creation_time
       FROM $filesTable
       WHERE 
-      ($columnCollectionID IS NOT NULL AND $columnCollectionID IS NOT -1
-       AND $columnUploadedFileID IS NOT NULL AND $columnUploadedFileID IS 
-       NOT -1)
+      ($columnCollectionID IS NOT NULL AND $columnCollectionID != -1
+       AND $columnUploadedFileID IS NOT NULL AND $columnUploadedFileID != -1)
       GROUP BY $columnCollectionID;
     ''');
     final result = <int, int>{};
@@ -1670,9 +1699,12 @@ class FilesDB with SqlDbBase {
     int collectionID,
   ) async {
     final db = await instance.sqliteAsyncDB;
+    final cidUidFilter = (uploadedFileID != -1 && collectionID != -1)
+        ? ' AND $columnCollectionID != -1 AND $columnUploadedFileID != -1'
+        : '';
     final rows = await db.getAll(
-      'SELECT * FROM $filesTable WHERE $columnUploadedFileID = ? AND '
-      '$columnCollectionID = ? LIMIT 1',
+      'SELECT 1 FROM $filesTable WHERE $columnUploadedFileID = ? AND '
+      '$columnCollectionID = ?$cidUidFilter LIMIT 1',
       [uploadedFileID, collectionID],
     );
     return rows.isNotEmpty;
@@ -1887,10 +1919,13 @@ class FilesDB with SqlDbBase {
     final db = await instance.sqliteAsyncDB;
     final inParam = collectionIds.join(',');
 
+    final collectionFilter = !collectionIds.contains(-1)
+        ? ' AND $columnCollectionID != -1'
+        : '';
     String query =
         '''
       SELECT DISTINCT $columnUploadedFileID FROM $filesTable
-      WHERE $columnCollectionID IN ($inParam)
+      WHERE $columnCollectionID IN ($inParam)$collectionFilter
       AND $columnUploadedFileID IS NOT NULL
       AND $columnUploadedFileID != -1
     ''';
