@@ -33,7 +33,7 @@ ente-accounts = { workspace = true, optional = true }
 ente-cast = { workspace = true, optional = true }
 ente-collections = { workspace = true, optional = true }
 ente-contacts = { workspace = true, optional = true }
-ente-core.workspace = true
+ente-core = { workspace = true, features = ["full"] }
 ente-legacy = { workspace = true, optional = true }
 ente-location = { workspace = true, optional = true }
 ente-locker = { workspace = true, optional = true }

@@ -43,7 +43,6 @@ members = [
     "crates/location",
     "crates/locker",
     "crates/ml",
-    "crates/otp",
     "crates/paste",
     "crates/photobook",
     "crates/photos",
@@ -61,6 +60,7 @@ edition = "2024"
 [workspace.dependencies]
 anyhow = "1.0.104"
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 chrono = { version = "0.4.45", default-features = false }
 clap = "4.6.7"
 clap_complete = "4.6.11"
@@ -74,20 +74,18 @@ ente-auth-watch = { path = "crates/auth-watch" }
 ente-cast = { path = "crates/cast" }
 ente-collections = { path = "crates/collections" }
 ente-contacts = { path = "crates/contacts" }
-ente-core = { path = "crates/core" }
+ente-core = { path = "crates/core", default-features = false }
 ente-ensu = { path = "crates/ensu" }
 ente-ensu-crypto = { path = "crates/ensu-crypto" }
 ente-exif = { path = "crates/exif" }
 ente-frb-lib = { path = "bindings/frb/lib" }
 ente-frb-log = { path = "bindings/frb/log" }
-ente-hpke = { path = "crates/hpke" }
 ente-image = { path = "crates/image" }
 ente-legacy = { path = "crates/legacy" }
 ente-live-photo = { path = "crates/live-photo" }
 ente-location = { path = "crates/location" }
 ente-locker = { path = "crates/locker" }
 ente-ml = { path = "crates/ml" }
-ente-otp = { path = "crates/otp" }
 ente-paste = { path = "crates/paste" }
 ente-photobook = { path = "crates/photobook" }
 ente-photos = { path = "crates/photos" }

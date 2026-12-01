@@ -45,6 +45,7 @@ test("shared build inputs select their consumers", (t) => {
     assert.deepEqual(select(t, ["rust/crates/core/src/lib.rs"]), [
         "android-lint",
         "apple-lint",
+        "auth-watch-rust",
         "mobile-lint",
         "repo-lint",
         "rust-cli-test",
@@ -65,21 +66,15 @@ test("shared build inputs select their consumers", (t) => {
     );
 });
 
-test("Crates under core and the watch select the watch build", (t) => {
-    const core = select(t, ["rust/crates/core/src/lib.rs"]);
-    for (const file of ["rust/crates/hpke/src/lib.rs", "rust/crates/otp/src/lib.rs"]) {
-        const selected = select(t, [file]);
-        assert.ok(selected.includes("auth-watch-rust"), file);
-        for (const job of core) {
-            assert.ok(selected.includes(job), `${file} ${job}`);
-        }
-    }
+test("Auth code crates select the watch build", (t) => {
     const codes = select(t, ["rust/crates/auth-codes/src/lib.rs"]);
     for (const job of ["auth-watch-rust", "mobile-lint", "rust-cli-test"]) {
         assert.ok(codes.includes(job), job);
     }
     assert.ok(
-        select(t, ["rust/crates/auth-watch/src/lib.rs"]).includes("mobile-lint"),
+        select(t, ["rust/crates/auth-watch/src/lib.rs"]).includes(
+            "mobile-lint",
+        ),
     );
 });
 

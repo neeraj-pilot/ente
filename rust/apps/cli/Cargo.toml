@@ -21,7 +21,7 @@ dirs.workspace = true
 ente-accounts.workspace = true
 ente-auth.workspace = true
 ente-collections.workspace = true
-ente-core.workspace = true
+ente-core = { workspace = true, features = ["full"] }
 ente-location.workspace = true
 ente-paste.workspace = true
 ente-photos.workspace = true

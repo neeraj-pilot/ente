@@ -206,7 +206,7 @@ mod tests {
         // Generated with Go 1.26's crypto/hpke and private-key bytes 0..31.
         let secret_key = SecretKey::from_bytes(std::array::from_fn(|i| i as u8));
         let ciphertext = base64::engine::general_purpose::STANDARD
-            .decode(include_str!("../tests/data/hpke_go.sealed.b64").trim())
+            .decode(include_str!("../../tests/data/hpke_go.sealed.b64").trim())
             .unwrap();
 
         assert_eq!(

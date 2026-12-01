@@ -5,7 +5,6 @@ use crate::{Enrollment, Envelope, Error, Kind, Receipt, Result, Snapshot};
 const MAX_STATUS_BYTES: usize = 4096;
 const VERSION: u32 = 2;
 
-/// What the watch reports to the phone.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchStatus {
@@ -54,7 +53,6 @@ impl WatchStatus {
     }
 }
 
-/// The watch's state, plus which stored items the platform must delete.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WatchRead {
     pub enrollment: Option<Enrollment>,
@@ -86,9 +84,9 @@ impl WatchRead {
     }
 }
 
-/// Opens the stored envelope with the stored key. Items that no longer fit,
-/// such as an envelope without a key or a key from an older format, are
-/// marked for deletion.
+// Opens the stored envelope with the stored key. Items that no longer fit,
+// such as an envelope without a key or a key from an older format, are
+// marked for deletion.
 pub fn read(key: Option<&[u8]>, stored: Option<&[u8]>) -> Result<WatchRead> {
     let envelope = stored.and_then(|data| Envelope::decode(data.to_vec()).ok());
     let remove_unreadable = stored.is_some() && envelope.is_none();
@@ -129,8 +127,6 @@ pub fn read(key: Option<&[u8]>, stored: Option<&[u8]>) -> Result<WatchRead> {
     })
 }
 
-/// Whether the watch should store an envelope from the phone in place of
-/// the one it has.
 pub fn should_store(key: Option<&[u8]>, stored: Option<&[u8]>, incoming: &[u8]) -> Result<bool> {
     let current = read(key, stored)?;
     let envelope = Envelope::decode(incoming.to_vec())?;

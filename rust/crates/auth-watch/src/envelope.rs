@@ -1,6 +1,6 @@
 use std::io::{Read, Write};
 
-use ente_hpke as hpke;
+use ente_core::crypto::hpke;
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -48,8 +48,6 @@ fn secret(secret_key: &[u8]) -> Result<hpke::SecretKey> {
     hpke::SecretKey::try_from_slice(secret_key).map_err(|_| Error::InvalidData)
 }
 
-/// A new watch key: the secret bytes to keep in the platform key store, and
-/// the enrollment the phone encrypts to.
 pub fn generate_key() -> (Vec<u8>, Enrollment) {
     let secret_key = hpke::SecretKey::generate();
     let enrollment = Enrollment {
@@ -73,9 +71,9 @@ struct Header {
     kind: Kind,
 }
 
-/// Wire layout: big-endian u16 header length, header JSON, then HPKE output
-/// over the raw-DEFLATE snapshot JSON. The header is bound through the HPKE
-/// info, so it cannot be swapped onto another ciphertext.
+// Wire layout: big-endian u16 header length, header JSON, then HPKE output
+// over the raw-DEFLATE snapshot JSON. The header is bound through the HPKE
+// info, so it cannot be swapped onto another ciphertext.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Envelope {
     data: Vec<u8>,
@@ -192,7 +190,6 @@ fn info(header: &[u8]) -> Vec<u8> {
     [CONTEXT, header].concat()
 }
 
-/// What the watch reports after applying an envelope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Receipt {
     pub enrollment: String,

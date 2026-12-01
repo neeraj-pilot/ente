@@ -3,7 +3,7 @@ name = "ente-cast"
 edition.workspace = true
 
 [dependencies]
-ente-core.workspace = true
+ente-core = { workspace = true, features = ["full"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

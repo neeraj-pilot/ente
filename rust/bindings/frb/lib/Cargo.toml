@@ -10,7 +10,7 @@ locker = ["dep:ente-locker"]
 [dependencies]
 ente-accounts.workspace = true
 ente-contacts = { workspace = true, optional = true }
-ente-core.workspace = true
+ente-core = { workspace = true, features = ["full"] }
 ente-legacy = { workspace = true, optional = true }
 ente-locker = { workspace = true, optional = true }
 flutter_rust_bridge.workspace = true

@@ -2497,7 +2497,7 @@ name = "ente-auth-codes"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
- "ente-otp",
+ "ente-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2526,7 +2526,7 @@ version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
  "ente-auth-codes",
- "ente-hpke",
+ "ente-core",
  "flate2",
  "hex",
  "serde",
@@ -2664,12 +2664,11 @@ dependencies = [
  "chacha20poly1305",
  "crypto_secretbox",
  "crypto_secretstream",
- "ente-hpke",
- "ente-otp",
  "futures-core",
  "getrandom 0.4.3",
  "gloo-timers",
  "hmac 0.13.0",
+ "hpke",
  "log",
  "md-5 0.11.0",
  "mockito",
@@ -2680,6 +2679,7 @@ dependencies = [
  "salsa20 0.10.2",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
  "sha2 0.11.1",
  "subtle",
  "thiserror 2.0.21",
@@ -2781,18 +2781,6 @@ version = "0.0.0"
 dependencies = [
  "flutter_rust_bridge",
  "log",
-]
-
-[[package]]
-name = "ente-hpke"
-version = "0.0.0"
-dependencies = [
- "base64 0.23.1",
- "getrandom 0.4.3",
- "hpke",
- "subtle",
- "thiserror 2.0.21",
- "zeroize",
 ]
 
 [[package]]
@@ -2949,19 +2937,6 @@ dependencies = [
  "ente-core",
  "thiserror 2.0.21",
  "uniffi",
-]
-
-[[package]]
-name = "ente-otp"
-version = "0.0.0"
-dependencies = [
- "hmac 0.13.0",
- "serde",
- "serde_json",
- "sha1 0.11.0",
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "zeroize",
 ]
 
 [[package]]

@@ -16,8 +16,8 @@ pub enum Phase {
     Ambiguous,
 }
 
-/// What the phone keeps between runs. It is stored as opaque bytes by the
-/// platform; only the newest envelope is sent to the watch.
+// What the phone keeps between runs. It is stored as opaque bytes by the
+// platform; only the newest envelope is sent to the watch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Record {
@@ -91,16 +91,16 @@ fn next(revision: u64) -> Result<u64> {
     revision.checked_add(1).ok_or(Error::InvalidData)
 }
 
-/// A watch status the phone has seen, and whether that watch is connected
-/// now. A phone can know several watches; an iPhone sees only its paired one.
+// A watch status the phone has seen, and whether that watch is connected
+// now. A phone can know several watches; an iPhone sees only its paired one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeenStatus {
     pub connected: bool,
     pub data: Vec<u8>,
 }
 
-/// The phone's view after a refresh. `record` is what the platform must store
-/// and `envelope` is what it must offer the watches; `None` means delete it.
+// The phone's view after a refresh. `record` is what the platform must store
+// and `envelope` is what it must offer the watches; `None` means delete it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhoneState {
     pub phase: Phase,
@@ -120,14 +120,13 @@ struct Seen {
     status: WatchStatus,
 }
 
-/// Reads the stored record, applies the watches' receipts, and decides the
-/// phase. A vault epoch change clears what the watch holds.
+// Reads the stored record, applies the watches' receipts, and decides the
+// phase. A vault epoch change clears what the watch holds.
 pub fn refresh(record: Option<&[u8]>, epoch: &str, statuses: &[SeenStatus]) -> Result<PhoneUpdate> {
     let (record, seen) = prepare(record, epoch, statuses)?;
     update(record, &seen)
 }
 
-/// Starts syncing to the watch asking to be approved.
 pub fn approve(
     record: Option<&[u8]>,
     epoch: &str,
@@ -148,7 +147,6 @@ pub fn approve(
     update(Some(record), &seen)
 }
 
-/// Encrypts the current codes for the approved watch.
 pub fn publish(
     record: Option<&[u8]>,
     epoch: &str,
@@ -177,7 +175,6 @@ pub fn publish(
     update(Some(record), &seen)
 }
 
-/// Tells the watch to delete its codes and key.
 pub fn disable(
     record: Option<&[u8]>,
     epoch: &str,
@@ -230,8 +227,8 @@ fn prepare(
     Ok((record, seen))
 }
 
-/// The watch the phone is dealing with: the synced one if it is connected,
-/// else the only connected watch asking to pair.
+// The watch the phone is dealing with: the synced one if it is connected,
+// else the only connected watch asking to pair.
 fn requested<'a>(record: Option<&Record>, seen: &'a [Seen]) -> Option<&'a WatchStatus> {
     let retired = record.is_some_and(|record| record.kind() == Some(Kind::Retire));
     let approved = record

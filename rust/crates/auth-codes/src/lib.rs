@@ -2,12 +2,12 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
-pub use ente_otp::{Algorithm, Generator};
+pub use ente_core::otp::{Algorithm, Generator};
 
 #[derive(thiserror::Error, Debug, PartialEq, Eq)]
 pub enum Error {
     #[error(transparent)]
-    Otp(#[from] ente_otp::Error),
+    Otp(#[from] ente_core::otp::Error),
     #[error("invalid Auth code snapshot")]
     InvalidSnapshot,
 }
@@ -157,7 +157,7 @@ mod tests {
         };
         assert_eq!(
             invalid.validate(),
-            Err(Error::Otp(ente_otp::Error::InvalidParameters))
+            Err(Error::Otp(ente_core::otp::Error::InvalidParameters))
         );
         invalid.generator = Generator::Totp {
             algorithm: Algorithm::Sha1,
