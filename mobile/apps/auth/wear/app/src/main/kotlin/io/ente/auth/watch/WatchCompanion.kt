@@ -49,6 +49,10 @@ class WatchCompanion(context: Context) {
 
     private fun refresh() {
         if (!visible) return
+        val saved = try {
+            repository.read(emptyList())
+        } catch (error: Exception) { failed(error, storageFailure = true); return }
+        if (saved.read.codes.entries().isNotEmpty()) emit(state(saved, emptyList(), emptySet()))
         val (items, nodes) = try {
             transport.start { enqueue { if (visible) refresh() } }
             transport.items() to transport.connectedNodes()
@@ -57,8 +61,12 @@ class WatchCompanion(context: Context) {
             repository.read(items)
         } catch (error: Exception) { failed(error, storageFailure = true); return }
         publish { local.read.status }
+        clearStaleTag(appContext, local.read.codes.entries())
+        emit(state(local, items, nodes))
+    }
+
+    private fun state(local: WatchRepository.Local, items: List<DataLayer.Item>, nodes: Set<String>): State {
         val entries = local.read.codes.entries()
-        clearStaleTag(appContext, entries)
         val enrolled = local.read.enrollmentId != null
         val phones = items.filter { it.path == DataLayer.PHONE }
         val canEnroll = !enrolled && phones.isNotEmpty()
@@ -71,7 +79,7 @@ class WatchCompanion(context: Context) {
             entries.isEmpty() -> Message.noAccounts
             else -> Message.ready
         }
-        emit(State(entries, local.read.codes, message, canEnroll, enrolled || local.hasEnvelope))
+        return State(entries, local.read.codes, message, canEnroll, enrolled || local.hasEnvelope)
     }
 
     private fun failed(error: Exception, storageFailure: Boolean) {

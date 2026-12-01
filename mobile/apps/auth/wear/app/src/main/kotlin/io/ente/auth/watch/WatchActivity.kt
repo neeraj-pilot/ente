@@ -282,21 +282,12 @@ private fun AccountsScreen(
         if (selectedTag == null) state.entries
         else state.entries.filter { selectedTag in it.tags }
     }
-    val sharedPeriod = if (hideCodes) null else filteredEntries.map { it.period.toLong() }.distinct().singleOrNull()
 
     ScreenScaffold(scrollState = listState) { contentPadding ->
-        if (sharedPeriod != null) {
-            val remaining = (sharedPeriod - seconds % sharedPeriod).toInt()
-            CountdownRing(
-                progress = remaining.toFloat() / sharedPeriod,
-                color = if (remaining <= 5) WatchStyle.warning else WatchStyle.accent,
-                modifier = Modifier.fillMaxSize().padding(3.dp),
-            )
-        }
         TransformingLazyColumn(
             state = listState,
             contentPadding = contentPadding,
-            modifier = Modifier.fillMaxSize().padding(horizontal = if (sharedPeriod != null) 6.dp else 0.dp),
+            modifier = Modifier.fillMaxSize(),
         ) {
             if (availableTags.isEmpty()) {
                 item(key = "title") {
@@ -335,7 +326,6 @@ private fun AccountsScreen(
                     codes = state.codes,
                     seconds = seconds,
                     hideCodes = hideCodes,
-                    showsBar = sharedPeriod == null,
                     onClick = { onSelectEntry(entry.id) },
                     transformation = SurfaceTransformation(transformationSpec),
                     modifier = Modifier.fillMaxWidth().transformedHeight(this, transformationSpec),
@@ -534,7 +524,6 @@ private fun AccountCard(
     codes: Codes?,
     seconds: Long,
     hideCodes: Boolean,
-    showsBar: Boolean,
     onClick: () -> Unit,
     transformation: SurfaceTransformation,
     modifier: Modifier = Modifier,
@@ -598,14 +587,12 @@ private fun AccountCard(
                     maxLines = 1,
                 )
             }
-            if (showsBar) {
-                Spacer(modifier = Modifier.height(4.dp))
-                CountdownBar(
-                    progress = remaining.toFloat() / period,
-                    color = if (isWarning) WatchStyle.warning else WatchStyle.accent,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            Spacer(modifier = Modifier.height(4.dp))
+            CountdownBar(
+                progress = remaining.toFloat() / period,
+                color = if (isWarning) WatchStyle.warning else WatchStyle.accent,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
     }
 }

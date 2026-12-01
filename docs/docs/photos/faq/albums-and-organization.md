@@ -25,11 +25,11 @@ Ente does not currently support dragging photos and videos into a custom order w
 
 1. Open the album.
 2. Open the three-dot menu.
-3. Select **Sort by** and choose an option.
+3. Select **Sort** (**Sort by** on web and desktop) and choose an option.
 
 ### Can I sort my home timeline oldest first? {#timeline-sort}
 
-No. The home timeline always shows your newest photos first, by the date each photo was taken. To see photos oldest first, open an album, open the three-dot menu, select **Sort by** and choose **Oldest first**.
+No. The home timeline always shows your newest photos first, by the date each photo was taken. To see photos oldest first, open an album, open the three-dot menu, select **Sort** (**Sort by** on web and desktop) and choose **Oldest first**.
 
 ### Can I sort my albums by the date of the photos in them? {#sort-albums-list}
 
@@ -414,7 +414,7 @@ Open `Settings > Backup > Free up space > Remove duplicates`, review the duplica
 
 **On desktop:**
 
-Open `Settings > Deduplicate files`, review the duplicates found, and confirm to remove them.
+Open `Settings > Free up space > Duplicates`, review the duplicates found, and confirm to remove them.
 
 This keeps one copy of each unique file and creates symlinks in all albums, freeing up storage while maintaining your album structure.
 
@@ -534,10 +534,9 @@ To restore photos deleted from your device on Android 11 and newer, select **Dev
 
 **On web/desktop:**
 
-- Open the sidebar menu
-- Click on "Trash"
+- Click **Albums** in the navigation rail and select **Trash**
 - Select the items to restore
-- Click the "Restore" button
+- Click the **Restore** button (clock icon) in the selection bar
 
 Restored photos will be moved to an album of choice.
 
