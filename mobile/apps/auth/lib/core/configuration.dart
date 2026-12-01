@@ -1,12 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:ente_account_settings/account_settings.dart';
 import 'package:ente_accounts/services/user_service.dart';
 import 'package:ente_auth/services/authenticated_session.dart';
 import 'package:ente_auth/services/watch/service.dart';
-import 'package:ente_auth/src/rust/api/sync_api.dart' as rust;
 import 'package:ente_auth/src/rust/third_party/ente_frb_lib/account_deletion.dart'
     as account_deletion;
 import 'package:ente_auth/src/rust/third_party/ente_frb_lib/active_sessions.dart'
@@ -162,7 +162,10 @@ class Configuration extends BaseConfiguration
     if ((await _secureStorage.containsKey(key: offlineAuthSecretKey))) {
       _offlineAuthKey = await _secureStorage.read(key: offlineAuthSecretKey);
     } else {
-      _offlineAuthKey = base64Encode(rust.generateKey());
+      final random = Random.secure();
+      _offlineAuthKey = base64Encode(
+        Uint8List.fromList(List<int>.generate(32, (_) => random.nextInt(256))),
+      );
       await _secureStorage.write(
         key: offlineAuthSecretKey,
         value: _offlineAuthKey,

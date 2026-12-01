@@ -70,28 +70,20 @@ class AuthenticatorService {
       return entities;
     }
     final key = await getOrCreateAuthDataKey(mode);
-    final decrypted = await rust.decryptEntities(
-      entries: [
-        for (final e in result)
-          rust.EncryptedEntity(
-            encryptedData: e.encryptedData,
-            header: e.header,
-          ),
-      ],
-      key: key,
-    );
-    for (int i = 0; i < result.length; i++) {
-      final e = result[i];
-      switch (decrypted[i]) {
-        case rust.DecryptedEntity_Plaintext(:final value):
-          final hasSynced = !(e.id == null || e.shouldSync);
-          entities.add(
-            EntityResult(e.generatedID, value, hasSynced, e.createdAt),
-          );
-        case rust.DecryptedEntity_Failed(:final message):
-          final error = StateError(message);
-          if (requireCompleteRead) throw error;
-          _logger.severe('Failed to decrypt auth entity', error);
+    for (final e in result) {
+      try {
+        final rawData = rust.decryptEntity(
+          encryptedData: e.encryptedData,
+          header: e.header,
+          key: key,
+        );
+        final hasSynced = !(e.id == null || e.shouldSync);
+        entities.add(
+          EntityResult(e.generatedID, rawData, hasSynced, e.createdAt),
+        );
+      } catch (e, s) {
+        if (requireCompleteRead) rethrow;
+        _logger.severe(e, s);
       }
     }
     return entities;
@@ -281,8 +273,9 @@ class AuthenticatorService {
     if (mode.isOffline) {
       return _config.getOfflineSecretKey()!;
     }
-    if (_config.getAuthSecretKey() != null) {
-      return _config.getAuthSecretKey()!;
+    final cached = _config.getAuthSecretKey();
+    if (cached != null) {
+      return cached;
     }
     try {
       final key = await rust.getOrCreateKey(session: authenticatedSession());

@@ -24,9 +24,9 @@ fn key_entities_and_diff_pages_round_trip() -> TestResult {
         };
         assert_eq!(error.status_code(), Some(409));
 
-        let kept_enc = ente_auth::encrypt_entity(b"kept", &key)?;
-        let edited_enc = ente_auth::encrypt_entity(b"edit", &key)?;
-        let removed_enc = ente_auth::encrypt_entity(b"gone", &key)?;
+        let kept_enc = ente_auth::encrypt_entity("kept", &key)?;
+        let edited_enc = ente_auth::encrypt_entity("edit", &key)?;
+        let removed_enc = ente_auth::encrypt_entity("gone", &key)?;
         let kept =
             ente_auth::create_entity(&session, &kept_enc.encrypted_data, &kept_enc.header).await?;
         let edited =
@@ -49,11 +49,11 @@ fn key_entities_and_diff_pages_round_trip() -> TestResult {
                 first.entities[0].header.as_deref().unwrap(),
                 &key,
             )?
-            .as_slice(),
-            b"kept"
+            .as_str(),
+            "kept"
         );
 
-        let updated_enc = ente_auth::encrypt_entity(b"new", &key)?;
+        let updated_enc = ente_auth::encrypt_entity("new", &key)?;
         ente_auth::update_entity(
             &session,
             edited,
@@ -73,8 +73,8 @@ fn key_entities_and_diff_pages_round_trip() -> TestResult {
                 changed.header.as_deref().unwrap(),
                 &key,
             )?
-            .as_slice(),
-            b"new"
+            .as_str(),
+            "new"
         );
         assert_eq!(deleted.id, removed);
         assert!(deleted.is_deleted && deleted.encrypted_data.is_none());

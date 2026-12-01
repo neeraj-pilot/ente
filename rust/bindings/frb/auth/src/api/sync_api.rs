@@ -32,11 +32,6 @@ pub struct EncryptedEntity {
     pub header: String,
 }
 
-pub enum DecryptedEntity {
-    Plaintext { value: String },
-    Failed { message: String },
-}
-
 pub struct AuthEntity {
     pub id: String,
     pub encrypted_data: String,
@@ -59,43 +54,24 @@ pub async fn get_or_create_key(session: &Session) -> Result<Vec<u8>, AuthSyncErr
 }
 
 #[frb(sync)]
-pub fn generate_key() -> Vec<u8> {
-    Key::generate().as_bytes().to_vec()
-}
-
-#[frb(sync)]
 pub fn encrypt_entity(plaintext: String, key: Vec<u8>) -> Result<EncryptedEntity, AuthSyncError> {
     let key = Key::try_from(SecretVec::new(key)).map_err(ente_auth::Error::from)?;
-    let encrypted = ente_auth::encrypt_entity(plaintext.as_bytes(), &key)?;
+    let encrypted = ente_auth::encrypt_entity(&plaintext, &key)?;
     Ok(EncryptedEntity {
         encrypted_data: encrypted.encrypted_data,
         header: encrypted.header,
     })
 }
 
-pub fn decrypt_entities(
-    entries: Vec<EncryptedEntity>,
+#[frb(sync)]
+pub fn decrypt_entity(
+    encrypted_data: String,
+    header: String,
     key: Vec<u8>,
-) -> Result<Vec<DecryptedEntity>, AuthSyncError> {
+) -> Result<String, AuthSyncError> {
     let key = Key::try_from(SecretVec::new(key)).map_err(ente_auth::Error::from)?;
-    let entries: Vec<_> = entries
-        .into_iter()
-        .map(|entry| ente_auth::EncryptedEntity {
-            encrypted_data: entry.encrypted_data,
-            header: entry.header,
-        })
-        .collect();
-    Ok(ente_auth::decrypt_entities(&entries, &key)
-        .into_iter()
-        .map(|result| match result {
-            Ok(mut value) => DecryptedEntity::Plaintext {
-                value: std::mem::take(&mut *value),
-            },
-            Err(error) => DecryptedEntity::Failed {
-                message: ente_core::error::chain(&error),
-            },
-        })
-        .collect())
+    let mut plaintext = ente_auth::decrypt_entity(&encrypted_data, &header, &key)?;
+    Ok(std::mem::take(&mut *plaintext))
 }
 
 pub async fn get_diff(session: &Session, since_time: i64) -> Result<AuthDiffPage, AuthSyncError> {

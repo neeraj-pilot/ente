@@ -16,7 +16,7 @@ pub fn uri_line(
         header.ok_or(Error::InvalidRecord)?,
         key,
     )?;
-    interpret(&plaintext)
+    interpret(plaintext.as_bytes())
 }
 
 fn interpret(plaintext: &[u8]) -> Result<Zeroizing<String>> {

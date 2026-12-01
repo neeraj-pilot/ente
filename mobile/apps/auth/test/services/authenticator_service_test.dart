@@ -195,17 +195,12 @@ void main() {
             header: 'hdr',
           );
         }
-        ..decrypt = (entries, key) async {
+        ..decrypt = (encryptedData, header, key) {
           expect(key, fetchedKey);
-          return [
-            for (final entry in entries)
-              if (entry.encryptedData.startsWith('enc:'))
-                DecryptedEntity.plaintext(
-                  value: entry.encryptedData.substring(4),
-                )
-              else
-                const DecryptedEntity.failed(message: 'corrupt'),
-          ];
+          if (encryptedData.startsWith('enc:')) {
+            return encryptedData.substring(4);
+          }
+          throw StateError('corrupt');
         };
 
       final key1 = await service.getOrCreateAuthDataKey(AccountMode.online);
@@ -233,8 +228,7 @@ class _SyncApi extends Fake implements EnteAuthRustApi {
   Future<AuthDiffPage> Function(int)? diff;
   Future<Uint8List> Function()? getOrCreateKey;
   EncryptedEntity Function(String, List<int>)? encrypt;
-  Future<List<DecryptedEntity>> Function(List<EncryptedEntity>, List<int>)?
-  decrypt;
+  String Function(String, String, List<int>)? decrypt;
 
   void reset() {
     diff = null;
@@ -264,10 +258,11 @@ class _SyncApi extends Fake implements EnteAuthRustApi {
   }) => encrypt!(plaintext, key);
 
   @override
-  Future<List<DecryptedEntity>> crateApiSyncApiDecryptEntities({
-    required List<EncryptedEntity> entries,
+  String crateApiSyncApiDecryptEntity({
+    required String encryptedData,
+    required String header,
     required List<int> key,
-  }) => decrypt!(entries, key);
+  }) => decrypt!(encryptedData, header, key);
 }
 
 class _Session extends Fake implements Session {

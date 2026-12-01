@@ -79,8 +79,13 @@ void main() {
     await db.clearTable();
     await offlineDb.clearTable();
     await prefs.clear();
+    final drainServer = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    drainServer.listen((request) async {
+      request.response.statusCode = HttpStatus.badRequest;
+      await request.response.close();
+    });
+    await config.setHttpEndpoint('http://127.0.0.1:${drainServer.port}');
     await config.setUserID(1);
-    await config.setToken('test-token');
     await config.setKeyAttributes(
       KeyAttributes(
         '',
@@ -99,6 +104,10 @@ void main() {
     );
     await config.setKey(base64Encode(Uint8List(32)));
     await config.setAuthSecretKey(null);
+    await config.setToken('test-token');
+    await Future<void>.delayed(Duration.zero);
+    await service.onlineSync();
+    await drainServer.close(force: true);
   });
 
   tearDownAll(() async {
@@ -269,51 +278,80 @@ void main() {
     },
   );
 
+  test('creates and fetches the authenticator key through FRB', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    await config.setHttpEndpoint('http://127.0.0.1:${server.port}');
+
+    Map<String, dynamic>? storedKey;
+    final calls = <String>[];
+    server.listen((request) async {
+      final body = await utf8.decoder.bind(request).join();
+      calls.add('${request.method} ${request.uri.path}');
+      request.response.headers.contentType = ContentType.json;
+      if (request.method == 'GET' && request.uri.path == '/authenticator/key') {
+        if (storedKey == null) {
+          request.response.statusCode = HttpStatus.notFound;
+        } else {
+          request.response.write(jsonEncode(storedKey));
+        }
+      } else if (request.method == 'POST' &&
+          request.uri.path == '/authenticator/key') {
+        storedKey = jsonDecode(body) as Map<String, dynamic>;
+        request.response.write('{}');
+      }
+      await request.response.close();
+    });
+
+    final created = await service.getOrCreateAuthDataKey(AccountMode.online);
+    expect(created.length, 32);
+
+    await config.setAuthSecretKey(null);
+    final fetched = await service.getOrCreateAuthDataKey(AccountMode.online);
+    expect(fetched, created);
+    expect(calls, [
+      'GET /authenticator/key',
+      'POST /authenticator/key',
+      'GET /authenticator/key',
+    ]);
+  });
+
   test(
-    'creates, fetches, and recovers from 409 conflict on the authenticator key through FRB',
+    'recovers from 409 conflict when creating the authenticator key through FRB',
     () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
       await config.setHttpEndpoint('http://127.0.0.1:${server.port}');
 
-      Map<String, dynamic>? storedKey;
-      var simulateConflict = false;
-      var failFirstGetForConflict = false;
+      Map<String, dynamic>? remoteKey;
       final calls = <String>[];
+      var getCount = 0;
       server.listen((request) async {
         final body = await utf8.decoder.bind(request).join();
         calls.add('${request.method} ${request.uri.path}');
         request.response.headers.contentType = ContentType.json;
         if (request.method == 'GET' &&
             request.uri.path == '/authenticator/key') {
-          if (storedKey == null || failFirstGetForConflict) {
-            failFirstGetForConflict = false;
+          getCount++;
+          if (remoteKey == null || getCount == 2) {
             request.response.statusCode = HttpStatus.notFound;
           } else {
-            request.response.write(jsonEncode(storedKey));
+            request.response.write(jsonEncode(remoteKey));
           }
         } else if (request.method == 'POST' &&
             request.uri.path == '/authenticator/key') {
-          if (simulateConflict) {
-            request.response.statusCode = HttpStatus.conflict;
-          } else {
-            storedKey = jsonDecode(body) as Map<String, dynamic>;
+          if (remoteKey == null) {
+            remoteKey = jsonDecode(body) as Map<String, dynamic>;
             request.response.write('{}');
+          } else {
+            request.response.statusCode = HttpStatus.conflict;
           }
         }
         await request.response.close();
       });
 
       final created = await service.getOrCreateAuthDataKey(AccountMode.online);
-      expect(created.length, 32);
-
       await config.setAuthSecretKey(null);
-      final fetched = await service.getOrCreateAuthDataKey(AccountMode.online);
-      expect(fetched, created);
-
-      await config.setAuthSecretKey(null);
-      simulateConflict = true;
-      failFirstGetForConflict = true;
       final recovered = await service.getOrCreateAuthDataKey(
         AccountMode.online,
       );
@@ -321,7 +359,6 @@ void main() {
       expect(calls, [
         'GET /authenticator/key',
         'POST /authenticator/key',
-        'GET /authenticator/key',
         'GET /authenticator/key',
         'POST /authenticator/key',
         'GET /authenticator/key',
@@ -359,7 +396,7 @@ void main() {
       expect(skippedCorrupt.length, 1);
       await expectLater(
         service.getEntities(AccountMode.online, requireCompleteRead: true),
-        throwsStateError,
+        throwsA(isA<AuthSyncError_Other>()),
       );
 
       await config.logout();

@@ -210,18 +210,15 @@ pub async fn get_or_create_key(session: &Session) -> Result<Key> {
         return open_key(&wrapped, &session.master_key);
     }
     let key = Key::generate();
-    let wrapped = wrap_key(&key, &session.master_key);
-    match create_key(session, &wrapped).await {
-        Ok(()) => Ok(key),
-        Err(error) if matches!(&error, Error::Http(http) if http.status_code() == Some(409)) => {
-            if let Some(remote) = fetch_key(session).await? {
-                open_key(&remote, &session.master_key)
-            } else {
-                Err(error)
-            }
-        }
-        Err(error) => Err(error),
+    let Err(error) = create_key(session, &wrap_key(&key, &session.master_key)).await else {
+        return Ok(key);
+    };
+    if matches!(&error, Error::Http(http) if http.status_code() == Some(409))
+        && let Some(remote) = fetch_key(session).await?
+    {
+        return open_key(&remote, &session.master_key);
     }
+    Err(error)
 }
 
 pub fn open_key(wrapped: &WrappedKey, master_key: &Key) -> Result<Key> {
@@ -234,30 +231,21 @@ pub fn open_key(wrapped: &WrappedKey, master_key: &Key) -> Result<Key> {
     Ok(Key::try_from_slice(&plaintext)?)
 }
 
-pub fn encrypt_entity(plaintext: &[u8], key: &Key) -> Result<EncryptedEntity> {
-    let encrypted = blob::encrypt(plaintext, key)?;
+pub fn encrypt_entity(plaintext: &str, key: &Key) -> Result<EncryptedEntity> {
+    let encrypted = blob::encrypt(plaintext.as_bytes(), key)?;
     Ok(EncryptedEntity {
         encrypted_data: b64::encode(&encrypted.encrypted_data),
         header: b64::encode(encrypted.decryption_header.as_bytes()),
     })
 }
 
-pub fn decrypt_entity(encrypted_data: &str, header: &str, key: &Key) -> Result<Zeroizing<Vec<u8>>> {
+pub fn decrypt_entity(encrypted_data: &str, header: &str, key: &Key) -> Result<Zeroizing<String>> {
     let data = b64::decode(encrypted_data)?;
     let header = Header::try_from_slice(&b64::decode(header)?)?;
-    Ok(Zeroizing::new(blob::decrypt_legacy(&data, &header, key)?))
-}
-
-pub fn decrypt_entities(entries: &[EncryptedEntity], key: &Key) -> Vec<Result<Zeroizing<String>>> {
-    entries
-        .iter()
-        .map(|entry| {
-            let bytes = decrypt_entity(&entry.encrypted_data, &entry.header, key)?;
-            std::str::from_utf8(&bytes)
-                .map(|text| Zeroizing::new(text.to_owned()))
-                .map_err(|_| Error::InvalidRecord)
-        })
-        .collect()
+    let bytes = Zeroizing::new(blob::decrypt_legacy(&data, &header, key)?);
+    std::str::from_utf8(&bytes)
+        .map(|text| Zeroizing::new(text.to_owned()))
+        .map_err(|_| Error::InvalidRecord)
 }
 
 #[cfg(test)]
@@ -318,12 +306,12 @@ mod tests {
     #[test]
     fn entity_encryption_and_legacy_decryption_round_trip() {
         let key = Key::generate();
-        let plaintext = br#""otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP""#;
+        let plaintext = r#""otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP""#;
         let encrypted = encrypt_entity(plaintext, &key).unwrap();
         assert_eq!(
             decrypt_entity(&encrypted.encrypted_data, &encrypted.header, &key)
                 .unwrap()
-                .as_slice(),
+                .as_str(),
             plaintext
         );
         assert!(
@@ -337,40 +325,25 @@ mod tests {
         assert!(decrypt_entity("not-base64!", &encrypted.header, &key).is_err());
         assert!(decrypt_entity(&encrypted.encrypted_data, "AAAA", &key).is_err());
 
+        let non_utf8 = blob::encrypt(&[0xff, 0xfe], &key).unwrap();
+        assert!(matches!(
+            decrypt_entity(
+                &b64::encode(&non_utf8.encrypted_data),
+                &b64::encode(non_utf8.decryption_header.as_bytes()),
+                &key
+            ),
+            Err(Error::InvalidRecord)
+        ));
+
         // Pre-November 2025 Auth entities omitted the secretstream TAG_FINAL marker.
         let mut stream = Encryptor::new(&key);
-        let legacy_cipher = stream.push(plaintext, false).unwrap();
+        let legacy_cipher = stream.push(plaintext.as_bytes(), false).unwrap();
         let legacy_header = b64::encode(stream.header().as_bytes());
         assert_eq!(
             decrypt_entity(&b64::encode(&legacy_cipher), &legacy_header, &key)
                 .unwrap()
-                .as_slice(),
+                .as_str(),
             plaintext
-        );
-    }
-
-    #[test]
-    fn batch_decryption_returns_per_entry_results_without_aborting() {
-        let key = Key::generate();
-        let first = encrypt_entity(br#""otpauth://totp/First?secret=AAA""#, &key).unwrap();
-        let corrupt = EncryptedEntity {
-            encrypted_data: "not-base64!".into(),
-            header: first.header.clone(),
-        };
-        let non_utf8 = encrypt_entity(&[0xff, 0xfe], &key).unwrap();
-        let last = encrypt_entity(br#""otpauth://totp/Last?secret=BBB""#, &key).unwrap();
-
-        let results = decrypt_entities(&[first, corrupt, non_utf8, last], &key);
-        assert_eq!(results.len(), 4);
-        assert_eq!(
-            results[0].as_ref().unwrap().as_str(),
-            r#""otpauth://totp/First?secret=AAA""#
-        );
-        assert!(matches!(results[1], Err(Error::Base64(_))));
-        assert!(matches!(results[2], Err(Error::InvalidRecord)));
-        assert_eq!(
-            results[3].as_ref().unwrap().as_str(),
-            r#""otpauth://totp/Last?secret=BBB""#
         );
     }
 }
