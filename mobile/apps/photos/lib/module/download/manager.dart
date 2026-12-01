@@ -128,13 +128,11 @@ class DownloadManager {
       token.cancel('cancelled');
     }
 
-    final task = _tasks[fileId];
+    final task = _tasks.remove(fileId);
     DownloadTask? cancelledTask;
     if (task != null) {
-      await _deleteFiles(task);
       cancelledTask = task.copyWith(status: DownloadStatus.cancelled);
-      _updateTask(cancelledTask);
-      _tasks.remove(fileId);
+      _notifyProgress(cancelledTask);
     }
     _cleanup(fileId, completer: completer, cancelToken: token);
     if (completer != null && !completer.isCompleted) {
@@ -150,6 +148,9 @@ class DownloadManager {
           false,
         ),
       );
+    }
+    if (task != null && !_completers.containsKey(fileId)) {
+      await _deleteFiles(task);
     }
   }
 
@@ -249,6 +250,25 @@ class DownloadManager {
 
       if (!token.isCancelled) {
         final finalPath = await _combineChunks(basePath, totalChunks);
+        if (token.isCancelled || !identical(_completers[task.id], completer)) {
+          if (!_completers.containsKey(task.id)) {
+            final finalFile = File(finalPath);
+            if (await finalFile.exists()) {
+              try {
+                await finalFile.delete();
+              } catch (_) {}
+            }
+          }
+          if (!completer.isCompleted) {
+            completer.complete(
+              DownloadResult(
+                task.copyWith(status: DownloadStatus.cancelled),
+                false,
+              ),
+            );
+          }
+          return;
+        }
         task = task.copyWith(
           status: DownloadStatus.completed,
           filePath: finalPath,
@@ -285,7 +305,9 @@ class DownloadManager {
             : DownloadStatus.error,
         error: errorCode,
       );
-      _updateTask(task);
+      if (identical(_completers[task.id], completer)) {
+        _updateTask(task);
+      }
       if (!completer.isCompleted) {
         completer.complete(DownloadResult(task, false));
       }
