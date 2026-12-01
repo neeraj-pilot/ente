@@ -102,19 +102,20 @@ class WatchService extends ChangeNotifier with WidgetsBindingObserver {
 
   // Reads the stored record and watch statuses, lets Rust decide, and hands
   // the result back to the platform to store and offer to the watch.
-  Future<rust.WatchPhoneUpdate?> _sync(
+  Future<bool> _sync(
     Future<rust.WatchPhoneUpdate> Function(_Native native)? operation,
   ) async {
     final native = await _readNative();
     final epoch = native.vaultEpoch;
     if (!native.available || epoch == null) {
       _accept(WatchState(vaultEpoch: epoch));
-      return null;
+      return false;
     }
     final rust.WatchPhoneUpdate update;
     try {
-      update = await (operation ??
-          (native) => rust.watchRefresh(
+      update =
+          await (operation ??
+              (native) => rust.watchRefresh(
                 record: native.record,
                 epoch: epoch,
                 statuses: native.statuses,
@@ -135,7 +136,15 @@ class WatchService extends ChangeNotifier with WidgetsBindingObserver {
         vaultEpoch: epoch,
       ),
     );
-    return update;
+    return true;
+  }
+
+  Future<void> _apply(
+    Future<rust.WatchPhoneUpdate> Function(_Native native) operation,
+  ) async {
+    if (!await _sync(operation)) {
+      throw PlatformException(code: 'watchUnavailable');
+    }
   }
 
   void _accept(WatchState next) {
@@ -300,7 +309,7 @@ class WatchService extends ChangeNotifier with WidgetsBindingObserver {
     if (state.phase != WatchPhase.approval || id == null) {
       throw PlatformException(code: 'wrongEnrollment');
     }
-    await _sync(
+    await _apply(
       (native) => rust.watchApprove(
         record: native.record,
         epoch: native.vaultEpoch!,
@@ -315,7 +324,7 @@ class WatchService extends ChangeNotifier with WidgetsBindingObserver {
     await _prepareChange(target, scope);
     final id = target.enrollmentID;
     if (id == null) throw PlatformException(code: 'wrongEnrollment');
-    await _sync(
+    await _apply(
       (native) => rust.watchDisable(
         record: native.record,
         epoch: native.vaultEpoch!,
@@ -365,7 +374,10 @@ class _Native {
     record: value['record'] as Uint8List?,
     statuses: [
       for (final status in value['statuses']! as List<Object?>)
-        if (status case {'connected': final bool connected, 'data': final Uint8List data})
+        if (status case {
+          'connected': final bool connected,
+          'data': final Uint8List data,
+        })
           rust.WatchSeenStatus(connected: connected, data: data),
     ],
   );
