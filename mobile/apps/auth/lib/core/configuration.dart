@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:ente_account_settings/account_settings.dart';
 import 'package:ente_accounts/services/user_service.dart';
 import 'package:ente_auth/services/authenticated_session.dart';
 import 'package:ente_auth/services/watch/service.dart';
+import 'package:ente_auth/src/rust/api/sync_api.dart' as rust;
 import 'package:ente_auth/src/rust/third_party/ente_frb_lib/account_deletion.dart'
     as account_deletion;
 import 'package:ente_auth/src/rust/third_party/ente_frb_lib/active_sessions.dart'
@@ -13,7 +15,6 @@ import 'package:ente_auth/src/rust/third_party/ente_frb_lib/recovery.dart'
     as recovery;
 import 'package:ente_base/models/database.dart';
 import 'package:ente_configuration/base_configuration.dart';
-import 'package:ente_crypto_api/ente_crypto_api.dart';
 import 'package:ente_lock_screen/lock_screen_host.dart';
 import 'package:ente_lock_screen/lock_screen_settings.dart';
 import 'package:flutter/widgets.dart';
@@ -146,15 +147,11 @@ class Configuration extends BaseConfiguration
   }
 
   Uint8List? getAuthSecretKey() {
-    return _authSecretKey == null
-        ? null
-        : CryptoUtil.base642bin(_authSecretKey!);
+    return _authSecretKey == null ? null : base64Decode(_authSecretKey!);
   }
 
   Uint8List? getOfflineSecretKey() {
-    return _offlineAuthKey == null
-        ? null
-        : CryptoUtil.base642bin(_offlineAuthKey!);
+    return _offlineAuthKey == null ? null : base64Decode(_offlineAuthKey!);
   }
 
   bool hasOptedForOfflineMode() {
@@ -165,7 +162,7 @@ class Configuration extends BaseConfiguration
     if ((await _secureStorage.containsKey(key: offlineAuthSecretKey))) {
       _offlineAuthKey = await _secureStorage.read(key: offlineAuthSecretKey);
     } else {
-      _offlineAuthKey = CryptoUtil.bin2base64(CryptoUtil.generateKey());
+      _offlineAuthKey = base64Encode(rust.generateKey());
       await _secureStorage.write(
         key: offlineAuthSecretKey,
         value: _offlineAuthKey,

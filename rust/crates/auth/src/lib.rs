@@ -6,7 +6,7 @@ pub mod record;
 
 use ente_core::{
     Session, b64,
-    crypto::{self, Key, Nonce, secretbox},
+    crypto::{self, Header, Key, Nonce, blob, secretbox},
     http, otp,
 };
 use serde::{Deserialize, Serialize};
@@ -191,6 +191,39 @@ pub async fn delete_entity(session: &Session, id: Uuid) -> Result<()> {
     .await?)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncryptedEntity {
+    pub encrypted_data: String,
+    pub header: String,
+}
+
+pub fn wrap_key(key: &Key, master_key: &Key) -> WrappedKey {
+    let encrypted = secretbox::encrypt(key.as_bytes(), master_key);
+    WrappedKey {
+        encrypted_key: b64::encode(&encrypted.encrypted_data),
+        header: b64::encode(encrypted.nonce.as_bytes()),
+    }
+}
+
+pub async fn get_or_create_key(session: &Session) -> Result<Key> {
+    if let Some(wrapped) = fetch_key(session).await? {
+        return open_key(&wrapped, &session.master_key);
+    }
+    let key = Key::generate();
+    let wrapped = wrap_key(&key, &session.master_key);
+    match create_key(session, &wrapped).await {
+        Ok(()) => Ok(key),
+        Err(error) if matches!(&error, Error::Http(http) if http.status_code() == Some(409)) => {
+            if let Some(remote) = fetch_key(session).await? {
+                open_key(&remote, &session.master_key)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn open_key(wrapped: &WrappedKey, master_key: &Key) -> Result<Key> {
     let nonce = Nonce::try_from_slice(&b64::decode(&wrapped.header)?)?;
     let plaintext = Zeroizing::new(secretbox::decrypt(
@@ -201,9 +234,24 @@ pub fn open_key(wrapped: &WrappedKey, master_key: &Key) -> Result<Key> {
     Ok(Key::try_from_slice(&plaintext)?)
 }
 
+pub fn encrypt_entity(plaintext: &[u8], key: &Key) -> Result<EncryptedEntity> {
+    let encrypted = blob::encrypt(plaintext, key)?;
+    Ok(EncryptedEntity {
+        encrypted_data: b64::encode(&encrypted.encrypted_data),
+        header: b64::encode(encrypted.decryption_header.as_bytes()),
+    })
+}
+
+pub fn decrypt_entity(encrypted_data: &str, header: &str, key: &Key) -> Result<Zeroizing<Vec<u8>>> {
+    let data = b64::decode(encrypted_data)?;
+    let header = Header::try_from_slice(&b64::decode(header)?)?;
+    Ok(Zeroizing::new(blob::decrypt_legacy(&data, &header, key)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ente_core::crypto::stream::Encryptor;
 
     fn tombstones(stamps: &[i64]) -> Vec<Entity> {
         stamps
@@ -244,5 +292,48 @@ mod tests {
                 Err(Error::InvalidDiff(_))
             ));
         }
+    }
+
+    #[test]
+    fn wrap_and_open_key_round_trip() {
+        let master = Key::generate();
+        let auth_key = Key::generate();
+        let wrapped = wrap_key(&auth_key, &master);
+        assert_eq!(open_key(&wrapped, &master).unwrap(), auth_key);
+        assert!(open_key(&wrapped, &Key::generate()).is_err());
+    }
+
+    #[test]
+    fn entity_encryption_and_legacy_decryption_round_trip() {
+        let key = Key::generate();
+        let plaintext = br#""otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP""#;
+        let encrypted = encrypt_entity(plaintext, &key).unwrap();
+        assert_eq!(
+            decrypt_entity(&encrypted.encrypted_data, &encrypted.header, &key)
+                .unwrap()
+                .as_slice(),
+            plaintext
+        );
+        assert!(
+            decrypt_entity(
+                &encrypted.encrypted_data,
+                &encrypted.header,
+                &Key::generate()
+            )
+            .is_err()
+        );
+        assert!(decrypt_entity("not-base64!", &encrypted.header, &key).is_err());
+        assert!(decrypt_entity(&encrypted.encrypted_data, "AAAA", &key).is_err());
+
+        // Pre-November 2025 Auth entities omitted the secretstream TAG_FINAL marker.
+        let mut stream = Encryptor::new(&key);
+        let legacy_cipher = stream.push(plaintext, false).unwrap();
+        let legacy_header = b64::encode(stream.header().as_bytes());
+        assert_eq!(
+            decrypt_entity(&b64::encode(&legacy_cipher), &legacy_header, &key)
+                .unwrap()
+                .as_slice(),
+            plaintext
+        );
     }
 }

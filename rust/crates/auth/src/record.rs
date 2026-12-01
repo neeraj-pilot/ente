@@ -1,7 +1,4 @@
-use ente_core::{
-    b64,
-    crypto::{Header, Key, blob},
-};
+use ente_core::crypto::Key;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use url::{Url, form_urlencoded};
@@ -14,9 +11,11 @@ pub fn uri_line(
     header: Option<&str>,
     key: &Key,
 ) -> Result<Zeroizing<String>> {
-    let data = b64::decode(encrypted_data.ok_or(Error::InvalidRecord)?)?;
-    let header = Header::try_from_slice(&b64::decode(header.ok_or(Error::InvalidRecord)?)?)?;
-    let plaintext = Zeroizing::new(blob::decrypt_legacy(&data, &header, key)?);
+    let plaintext = crate::decrypt_entity(
+        encrypted_data.ok_or(Error::InvalidRecord)?,
+        header.ok_or(Error::InvalidRecord)?,
+        key,
+    )?;
     interpret(&plaintext)
 }
 
@@ -93,7 +92,7 @@ fn validate_uri(uri: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ente_core::crypto::stream::Encryptor;
+    use ente_core::{b64, crypto::stream::Encryptor};
     use serde_json::{Value, json};
 
     #[test]

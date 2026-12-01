@@ -11,7 +11,6 @@ import 'package:ente_auth/services/preference_service.dart';
 import 'package:ente_auth/src/rust/api/sync_api.dart' as rust;
 import 'package:ente_auth/store/authenticator_db.dart';
 import 'package:ente_auth/store/offline_authenticator_db.dart';
-import 'package:ente_crypto_api/ente_crypto_api.dart';
 import 'package:ente_events/event_bus.dart';
 import 'package:ente_events/models/signed_in_event.dart';
 import 'package:flutter/foundation.dart';
@@ -71,25 +70,28 @@ class AuthenticatorService {
       return entities;
     }
     final key = await getOrCreateAuthDataKey(mode);
-    for (LocalAuthEntity e in result) {
-      try {
-        final decryptedValue = await CryptoUtil.decryptData(
-          CryptoUtil.base642bin(e.encryptedData),
-          key,
-          CryptoUtil.base642bin(e.header),
-        );
-        final hasSynced = !(e.id == null || e.shouldSync);
-        entities.add(
-          EntityResult(
-            e.generatedID,
-            utf8.decode(decryptedValue),
-            hasSynced,
-            e.createdAt,
+    final decrypted = await rust.decryptEntities(
+      entries: [
+        for (final e in result)
+          rust.EncryptedEntity(
+            encryptedData: e.encryptedData,
+            header: e.header,
           ),
-        );
-      } catch (e, s) {
-        if (requireCompleteRead) rethrow;
-        _logger.severe(e, s);
+      ],
+      key: key,
+    );
+    for (int i = 0; i < result.length; i++) {
+      final e = result[i];
+      switch (decrypted[i]) {
+        case rust.DecryptedEntity_Plaintext(:final value):
+          final hasSynced = !(e.id == null || e.shouldSync);
+          entities.add(
+            EntityResult(e.generatedID, value, hasSynced, e.createdAt),
+          );
+        case rust.DecryptedEntity_Failed(:final message):
+          final error = StateError(message);
+          if (requireCompleteRead) throw error;
+          _logger.severe('Failed to decrypt auth entity', error);
       }
     }
     return entities;
@@ -100,18 +102,11 @@ class AuthenticatorService {
     bool shouldSync,
     AccountMode accountMode,
   ) async {
-    var key = await getOrCreateAuthDataKey(accountMode);
-    final encryptedKeyData = await CryptoUtil.encryptData(
-      utf8.encode(plainText),
-      key,
-    );
-    String encryptedData = CryptoUtil.bin2base64(
-      encryptedKeyData.encryptedData!,
-    );
-    String header = CryptoUtil.bin2base64(encryptedKeyData.header!);
+    final key = await getOrCreateAuthDataKey(accountMode);
+    final encrypted = rust.encryptEntity(plaintext: plainText, key: key);
     final insertedID = accountMode.isOnline
-        ? await _db.insert(encryptedData, header)
-        : await _offlineDb.insert(encryptedData, header);
+        ? await _db.insert(encrypted.encryptedData, encrypted.header)
+        : await _offlineDb.insert(encrypted.encryptedData, encrypted.header);
     if (shouldSync) {
       unawaited(onlineSync());
     }
@@ -124,18 +119,19 @@ class AuthenticatorService {
     bool shouldSync,
     AccountMode accountMode,
   ) async {
-    var key = await getOrCreateAuthDataKey(accountMode);
-    final encryptedKeyData = await CryptoUtil.encryptData(
-      utf8.encode(plainText),
-      key,
-    );
-    String encryptedData = CryptoUtil.bin2base64(
-      encryptedKeyData.encryptedData!,
-    );
-    String header = CryptoUtil.bin2base64(encryptedKeyData.header!);
+    final key = await getOrCreateAuthDataKey(accountMode);
+    final encrypted = rust.encryptEntity(plaintext: plainText, key: key);
     final int affectedRows = accountMode.isOnline
-        ? await _db.updateEntry(generatedID, encryptedData, header)
-        : await _offlineDb.updateEntry(generatedID, encryptedData, header);
+        ? await _db.updateEntry(
+            generatedID,
+            encrypted.encryptedData,
+            encrypted.header,
+          )
+        : await _offlineDb.updateEntry(
+            generatedID,
+            encrypted.encryptedData,
+            encrypted.header,
+          );
     assert(
       affectedRows == 1,
       "updateEntry should have updated exactly one row",
@@ -289,28 +285,8 @@ class AuthenticatorService {
       return _config.getAuthSecretKey()!;
     }
     try {
-      final session = authenticatedSession();
-      final response = await rust.fetchKey(session: session);
-      if (response != null) {
-        final authKey = CryptoUtil.decryptSync(
-          CryptoUtil.base642bin(response.encryptedKey),
-          _config.getKey()!,
-          CryptoUtil.base642bin(response.header),
-        );
-        await _config.setAuthSecretKey(CryptoUtil.bin2base64(authKey));
-        return authKey;
-      }
-      _logger.info("No authenticator key, generating one");
-      final key = CryptoUtil.generateKey();
-      final encryptedKeyData = CryptoUtil.encryptSync(key, _config.getKey()!);
-      await rust.createKey(
-        session: session,
-        key: rust.AuthKey(
-          encryptedKey: CryptoUtil.bin2base64(encryptedKeyData.encryptedData!),
-          header: CryptoUtil.bin2base64(encryptedKeyData.nonce!),
-        ),
-      );
-      await _config.setAuthSecretKey(CryptoUtil.bin2base64(key));
+      final key = await rust.getOrCreateKey(session: authenticatedSession());
+      await _config.setAuthSecretKey(base64Encode(key));
       return key;
     } catch (e, s) {
       _logger.severe("Failed to getOrCreateAuthDataKey", e, s);

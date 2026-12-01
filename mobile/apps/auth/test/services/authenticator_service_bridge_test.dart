@@ -9,6 +9,7 @@ import 'package:ente_auth/services/authenticator_service.dart';
 import 'package:ente_auth/services/preference_service.dart';
 import 'package:ente_auth/src/rust/api/sync_api.dart';
 import 'package:ente_auth/store/authenticator_db.dart';
+import 'package:ente_auth/store/offline_authenticator_db.dart';
 import 'package:ente_base/models/key_attributes.dart';
 import 'package:ente_crypto_api/ente_crypto_api.dart';
 import 'package:ente_events/event_bus.dart';
@@ -41,6 +42,7 @@ void main() {
   const paths = MethodChannel('plugins.flutter.io/path_provider');
   late Directory root;
   late AuthenticatorDB db;
+  late OfflineAuthenticatorDB offlineDb;
   late Configuration config;
   late AuthenticatorService service;
   late SharedPreferences prefs;
@@ -62,6 +64,7 @@ void main() {
     registerCryptoApi(_FakeCrypto());
     databaseFactory = databaseFactoryFfi;
     db = AuthenticatorDB.instance;
+    offlineDb = OfflineAuthenticatorDB.instance;
     config = Configuration.instance;
     await config.init([db]);
     await Network.instance.init(config);
@@ -74,6 +77,7 @@ void main() {
   setUp(() async {
     clearAuthenticatedSession();
     await db.clearTable();
+    await offlineDb.clearTable();
     await prefs.clear();
     await config.setUserID(1);
     await config.setToken('test-token');
@@ -100,6 +104,7 @@ void main() {
   tearDownAll(() async {
     clearAuthenticatedSession();
     await (await db.database).close();
+    await (await offlineDb.database).close();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, null);
     await root.delete(recursive: true);
@@ -264,43 +269,121 @@ void main() {
     },
   );
 
-  test('creates and fetches the authenticator key through FRB', () async {
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    addTearDown(() => server.close(force: true));
-    await config.setHttpEndpoint('http://127.0.0.1:${server.port}');
+  test(
+    'creates, fetches, and recovers from 409 conflict on the authenticator key through FRB',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      await config.setHttpEndpoint('http://127.0.0.1:${server.port}');
 
-    Map<String, dynamic>? storedKey;
-    final calls = <String>[];
-    server.listen((request) async {
-      final body = await utf8.decoder.bind(request).join();
-      calls.add('${request.method} ${request.uri.path}');
-      request.response.headers.contentType = ContentType.json;
-      if (request.method == 'GET' && request.uri.path == '/authenticator/key') {
-        if (storedKey == null) {
-          request.response.statusCode = HttpStatus.notFound;
-        } else {
-          request.response.write(jsonEncode(storedKey));
+      Map<String, dynamic>? storedKey;
+      var simulateConflict = false;
+      var failFirstGetForConflict = false;
+      final calls = <String>[];
+      server.listen((request) async {
+        final body = await utf8.decoder.bind(request).join();
+        calls.add('${request.method} ${request.uri.path}');
+        request.response.headers.contentType = ContentType.json;
+        if (request.method == 'GET' &&
+            request.uri.path == '/authenticator/key') {
+          if (storedKey == null || failFirstGetForConflict) {
+            failFirstGetForConflict = false;
+            request.response.statusCode = HttpStatus.notFound;
+          } else {
+            request.response.write(jsonEncode(storedKey));
+          }
+        } else if (request.method == 'POST' &&
+            request.uri.path == '/authenticator/key') {
+          if (simulateConflict) {
+            request.response.statusCode = HttpStatus.conflict;
+          } else {
+            storedKey = jsonDecode(body) as Map<String, dynamic>;
+            request.response.write('{}');
+          }
         }
-      } else if (request.method == 'POST' &&
-          request.uri.path == '/authenticator/key') {
-        storedKey = jsonDecode(body) as Map<String, dynamic>;
-        request.response.write('{}');
-      }
-      await request.response.close();
-    });
+        await request.response.close();
+      });
 
-    final created = await service.getOrCreateAuthDataKey(AccountMode.online);
-    expect(created, Uint8List.fromList(List.filled(32, 7)));
+      final created = await service.getOrCreateAuthDataKey(AccountMode.online);
+      expect(created.length, 32);
 
-    await config.setAuthSecretKey(null);
-    final fetched = await service.getOrCreateAuthDataKey(AccountMode.online);
-    expect(fetched, created);
-    expect(calls, [
-      'GET /authenticator/key',
-      'POST /authenticator/key',
-      'GET /authenticator/key',
-    ]);
-  });
+      await config.setAuthSecretKey(null);
+      final fetched = await service.getOrCreateAuthDataKey(AccountMode.online);
+      expect(fetched, created);
+
+      await config.setAuthSecretKey(null);
+      simulateConflict = true;
+      failFirstGetForConflict = true;
+      final recovered = await service.getOrCreateAuthDataKey(
+        AccountMode.online,
+      );
+      expect(recovered, created);
+      expect(calls, [
+        'GET /authenticator/key',
+        'POST /authenticator/key',
+        'GET /authenticator/key',
+        'GET /authenticator/key',
+        'POST /authenticator/key',
+        'GET /authenticator/key',
+      ]);
+    },
+  );
+
+  test(
+    'encrypts and decrypts entities in online and offline modes and honors requireCompleteRead through FRB',
+    () async {
+      await config.setAuthSecretKey(
+        base64Encode(Uint8List.fromList(List.filled(32, 3))),
+      );
+      final onlineId = await service.addEntry(
+        '"otpauth://totp/Online?secret=JBSWY3DPEHPK3PXP"',
+        false,
+        AccountMode.online,
+      );
+      await service.updateEntry(
+        onlineId,
+        '"otpauth://totp/Updated?secret=JBSWY3DPEHPK3PXP"',
+        false,
+        AccountMode.online,
+      );
+      final onlineEntities = await service.getEntities(AccountMode.online);
+      expect(onlineEntities.length, 1);
+      expect(
+        onlineEntities.single.rawData,
+        '"otpauth://totp/Updated?secret=JBSWY3DPEHPK3PXP"',
+      );
+      expect(onlineEntities.single.hasSynced, isFalse);
+
+      await db.insert('not-valid-cipher', 'bad-header');
+      final skippedCorrupt = await service.getEntities(AccountMode.online);
+      expect(skippedCorrupt.length, 1);
+      await expectLater(
+        service.getEntities(AccountMode.online, requireCompleteRead: true),
+        throwsStateError,
+      );
+
+      await config.logout();
+      await config.optForOfflineMode();
+      expect(config.getOfflineSecretKey()?.length, 32);
+      final offlineId = await service.addEntry(
+        '"otpauth://totp/Offline?secret=JBSWY3DPEHPK3PXP"',
+        false,
+        AccountMode.offline,
+      );
+      await service.updateEntry(
+        offlineId,
+        '"otpauth://totp/Offline2?secret=JBSWY3DPEHPK3PXP"',
+        false,
+        AccountMode.offline,
+      );
+      final offlineEntities = await service.getEntities(AccountMode.offline);
+      expect(offlineEntities.length, 1);
+      expect(
+        offlineEntities.single.rawData,
+        '"otpauth://totp/Offline2?secret=JBSWY3DPEHPK3PXP"',
+      );
+    },
+  );
 
   test(
     'maps HTTP 401 from FRB diff to Unauthorized and triggers logout',
@@ -342,22 +425,4 @@ void main() {
 class _FakeCrypto extends Fake implements CryptoApi {
   @override
   Uint8List base642bin(String value) => base64Decode(value);
-
-  @override
-  String bin2base64(Uint8List bin, {bool urlSafe = false}) =>
-      urlSafe ? base64UrlEncode(bin) : base64Encode(bin);
-
-  @override
-  Uint8List generateKey() => Uint8List.fromList(List.filled(32, 7));
-
-  @override
-  EncryptionResult encryptSync(Uint8List source, Uint8List key) =>
-      EncryptionResult(
-        encryptedData: source,
-        nonce: Uint8List.fromList(List.filled(24, 9)),
-      );
-
-  @override
-  Uint8List decryptSync(Uint8List cipher, Uint8List key, Uint8List nonce) =>
-      cipher;
 }

@@ -1,5 +1,6 @@
-use ente_auth::WrappedKey;
+use ente_core::crypto::{Key, SecretVec};
 use ente_frb_lib::session::Session;
+use flutter_rust_bridge::frb;
 use uuid::Uuid;
 
 pub enum AuthSyncError {
@@ -26,9 +27,14 @@ impl From<uuid::Error> for AuthSyncError {
     }
 }
 
-pub struct AuthKey {
-    pub encrypted_key: String,
+pub struct EncryptedEntity {
+    pub encrypted_data: String,
     pub header: String,
+}
+
+pub enum DecryptedEntity {
+    Plaintext { value: String },
+    Failed { message: String },
 }
 
 pub struct AuthEntity {
@@ -47,20 +53,50 @@ pub struct AuthDiffPage {
     pub server_time: Option<i64>,
 }
 
-pub async fn fetch_key(session: &Session) -> Result<Option<AuthKey>, AuthSyncError> {
-    let key = ente_auth::fetch_key(session.as_ref()).await?;
-    Ok(key.map(|key| AuthKey {
-        encrypted_key: key.encrypted_key,
-        header: key.header,
-    }))
+pub async fn get_or_create_key(session: &Session) -> Result<Vec<u8>, AuthSyncError> {
+    let key = ente_auth::get_or_create_key(session.as_ref()).await?;
+    Ok(key.as_bytes().to_vec())
 }
 
-pub async fn create_key(session: &Session, key: AuthKey) -> Result<(), AuthSyncError> {
-    let key = WrappedKey {
-        encrypted_key: key.encrypted_key,
-        header: key.header,
-    };
-    Ok(ente_auth::create_key(session.as_ref(), &key).await?)
+#[frb(sync)]
+pub fn generate_key() -> Vec<u8> {
+    Key::generate().as_bytes().to_vec()
+}
+
+#[frb(sync)]
+pub fn encrypt_entity(plaintext: String, key: Vec<u8>) -> Result<EncryptedEntity, AuthSyncError> {
+    let key = Key::try_from(SecretVec::new(key)).map_err(ente_auth::Error::from)?;
+    let encrypted = ente_auth::encrypt_entity(plaintext.as_bytes(), &key)?;
+    Ok(EncryptedEntity {
+        encrypted_data: encrypted.encrypted_data,
+        header: encrypted.header,
+    })
+}
+
+pub fn decrypt_entities(
+    entries: Vec<EncryptedEntity>,
+    key: Vec<u8>,
+) -> Result<Vec<DecryptedEntity>, AuthSyncError> {
+    let key = Key::try_from(SecretVec::new(key)).map_err(ente_auth::Error::from)?;
+    Ok(entries
+        .into_iter()
+        .map(|entry| decrypt_one(&entry, &key))
+        .collect())
+}
+
+fn decrypt_one(entry: &EncryptedEntity, key: &Key) -> DecryptedEntity {
+    let result =
+        ente_auth::decrypt_entity(&entry.encrypted_data, &entry.header, key).and_then(|bytes| {
+            std::str::from_utf8(&bytes)
+                .map(str::to_owned)
+                .map_err(|_| ente_auth::Error::InvalidRecord)
+        });
+    match result {
+        Ok(value) => DecryptedEntity::Plaintext { value },
+        Err(error) => DecryptedEntity::Failed {
+            message: ente_core::error::chain(&error),
+        },
+    }
 }
 
 pub async fn get_diff(session: &Session, since_time: i64) -> Result<AuthDiffPage, AuthSyncError> {
