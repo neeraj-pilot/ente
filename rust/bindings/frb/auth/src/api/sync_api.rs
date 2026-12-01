@@ -78,25 +78,24 @@ pub fn decrypt_entities(
     key: Vec<u8>,
 ) -> Result<Vec<DecryptedEntity>, AuthSyncError> {
     let key = Key::try_from(SecretVec::new(key)).map_err(ente_auth::Error::from)?;
-    Ok(entries
+    let entries: Vec<_> = entries
         .into_iter()
-        .map(|entry| decrypt_one(&entry, &key))
+        .map(|entry| ente_auth::EncryptedEntity {
+            encrypted_data: entry.encrypted_data,
+            header: entry.header,
+        })
+        .collect();
+    Ok(ente_auth::decrypt_entities(&entries, &key)
+        .into_iter()
+        .map(|result| match result {
+            Ok(mut value) => DecryptedEntity::Plaintext {
+                value: std::mem::take(&mut *value),
+            },
+            Err(error) => DecryptedEntity::Failed {
+                message: ente_core::error::chain(&error),
+            },
+        })
         .collect())
-}
-
-fn decrypt_one(entry: &EncryptedEntity, key: &Key) -> DecryptedEntity {
-    let result =
-        ente_auth::decrypt_entity(&entry.encrypted_data, &entry.header, key).and_then(|bytes| {
-            std::str::from_utf8(&bytes)
-                .map(str::to_owned)
-                .map_err(|_| ente_auth::Error::InvalidRecord)
-        });
-    match result {
-        Ok(value) => DecryptedEntity::Plaintext { value },
-        Err(error) => DecryptedEntity::Failed {
-            message: ente_core::error::chain(&error),
-        },
-    }
 }
 
 pub async fn get_diff(session: &Session, since_time: i64) -> Result<AuthDiffPage, AuthSyncError> {

@@ -248,6 +248,18 @@ pub fn decrypt_entity(encrypted_data: &str, header: &str, key: &Key) -> Result<Z
     Ok(Zeroizing::new(blob::decrypt_legacy(&data, &header, key)?))
 }
 
+pub fn decrypt_entities(entries: &[EncryptedEntity], key: &Key) -> Vec<Result<Zeroizing<String>>> {
+    entries
+        .iter()
+        .map(|entry| {
+            let bytes = decrypt_entity(&entry.encrypted_data, &entry.header, key)?;
+            std::str::from_utf8(&bytes)
+                .map(|text| Zeroizing::new(text.to_owned()))
+                .map_err(|_| Error::InvalidRecord)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,6 +346,31 @@ mod tests {
                 .unwrap()
                 .as_slice(),
             plaintext
+        );
+    }
+
+    #[test]
+    fn batch_decryption_returns_per_entry_results_without_aborting() {
+        let key = Key::generate();
+        let first = encrypt_entity(br#""otpauth://totp/First?secret=AAA""#, &key).unwrap();
+        let corrupt = EncryptedEntity {
+            encrypted_data: "not-base64!".into(),
+            header: first.header.clone(),
+        };
+        let non_utf8 = encrypt_entity(&[0xff, 0xfe], &key).unwrap();
+        let last = encrypt_entity(br#""otpauth://totp/Last?secret=BBB""#, &key).unwrap();
+
+        let results = decrypt_entities(&[first, corrupt, non_utf8, last], &key);
+        assert_eq!(results.len(), 4);
+        assert_eq!(
+            results[0].as_ref().unwrap().as_str(),
+            r#""otpauth://totp/First?secret=AAA""#
+        );
+        assert!(matches!(results[1], Err(Error::Base64(_))));
+        assert!(matches!(results[2], Err(Error::InvalidRecord)));
+        assert_eq!(
+            results[3].as_ref().unwrap().as_str(),
+            r#""otpauth://totp/Last?secret=BBB""#
         );
     }
 }
