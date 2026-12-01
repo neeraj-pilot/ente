@@ -143,7 +143,6 @@ void main() {
         ..creationTime = 1500,
     ]);
     final db = await files.sqliteAsyncDB;
-    // Insert a legacy NULL uploaded_file_id row in collection 100.
     await db.execute(
       "INSERT INTO files (local_id, uploaded_file_id, owner_id, collection_id, title, modification_time, creation_time) "
       "VALUES ('legacy-null', NULL, 7, 100, 'legacy.jpg', 100, 4000)",
@@ -311,9 +310,7 @@ void main() {
       ];
 
       expect(await files.updateDeviceCoverWithCount(albums), isTrue);
-      // Re-running with identical metadata makes no changes.
       expect(await files.updateDeviceCoverWithCount(albums), isFalse);
-      // Changing count triggers an update.
       expect(
         await files.updateDeviceCoverWithCount([
           Tuple2(_FakeAssetPathEntity("alb-1", "Screenshots", 13, 500), "s-1"),
@@ -330,9 +327,6 @@ void main() {
         {"id": "alb-2", "count": 3, "should_backup": 0},
         {"id": "keep-backup", "count": 5, "should_backup": 1},
       ]);
-      // Deleted non-backed-up folder's device_files mappings were cleaned up;
-      // keep-backup lost its stale device_files entry too (matching pre-existing behavior),
-      // while its should_backup=1 collection row stays.
       final mappings = await files.getDevicePathIDToLocalIDMap();
       expect(mappings, isEmpty);
     },
