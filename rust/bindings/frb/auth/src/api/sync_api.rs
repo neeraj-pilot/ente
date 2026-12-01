@@ -1,6 +1,5 @@
 use ente_core::crypto::{Key, SecretVec};
 use ente_frb_lib::session::Session;
-use flutter_rust_bridge::frb;
 use uuid::Uuid;
 
 pub enum AuthSyncError {
@@ -53,7 +52,6 @@ pub async fn get_or_create_key(session: &Session) -> Result<Vec<u8>, AuthSyncErr
     Ok(key.as_bytes().to_vec())
 }
 
-#[frb(sync)]
 pub fn encrypt_entity(plaintext: String, key: Vec<u8>) -> Result<EncryptedEntity, AuthSyncError> {
     let key = Key::try_from(SecretVec::new(key)).map_err(ente_auth::Error::from)?;
     let encrypted = ente_auth::encrypt_entity(&plaintext, &key)?;
@@ -63,7 +61,6 @@ pub fn encrypt_entity(plaintext: String, key: Vec<u8>) -> Result<EncryptedEntity
     })
 }
 
-#[frb(sync)]
 pub fn decrypt_entity(
     encrypted_data: String,
     header: String,

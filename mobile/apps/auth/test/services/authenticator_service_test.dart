@@ -252,17 +252,17 @@ class _SyncApi extends Fake implements EnteAuthRustApi {
       getOrCreateKey!();
 
   @override
-  EncryptedEntity crateApiSyncApiEncryptEntity({
+  Future<EncryptedEntity> crateApiSyncApiEncryptEntity({
     required String plaintext,
     required List<int> key,
-  }) => encrypt!(plaintext, key);
+  }) async => encrypt!(plaintext, key);
 
   @override
-  String crateApiSyncApiDecryptEntity({
+  Future<String> crateApiSyncApiDecryptEntity({
     required String encryptedData,
     required String header,
     required List<int> key,
-  }) => decrypt!(encryptedData, header, key);
+  }) async => decrypt!(encryptedData, header, key);
 }
 
 class _Session extends Fake implements Session {

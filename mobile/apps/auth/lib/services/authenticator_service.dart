@@ -72,7 +72,7 @@ class AuthenticatorService {
     final key = await getOrCreateAuthDataKey(mode);
     for (final e in result) {
       try {
-        final rawData = rust.decryptEntity(
+        final rawData = await rust.decryptEntity(
           encryptedData: e.encryptedData,
           header: e.header,
           key: key,
@@ -95,7 +95,7 @@ class AuthenticatorService {
     AccountMode accountMode,
   ) async {
     final key = await getOrCreateAuthDataKey(accountMode);
-    final encrypted = rust.encryptEntity(plaintext: plainText, key: key);
+    final encrypted = await rust.encryptEntity(plaintext: plainText, key: key);
     final insertedID = accountMode.isOnline
         ? await _db.insert(encrypted.encryptedData, encrypted.header)
         : await _offlineDb.insert(encrypted.encryptedData, encrypted.header);
@@ -112,7 +112,7 @@ class AuthenticatorService {
     AccountMode accountMode,
   ) async {
     final key = await getOrCreateAuthDataKey(accountMode);
-    final encrypted = rust.encryptEntity(plaintext: plainText, key: key);
+    final encrypted = await rust.encryptEntity(plaintext: plainText, key: key);
     final int affectedRows = accountMode.isOnline
         ? await _db.updateEntry(
             generatedID,
