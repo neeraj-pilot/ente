@@ -94,6 +94,7 @@ class FilesDB with SqlDbBase {
     ...addAddedTime(),
     ...addFileMaterializationOrderIndex(),
     ...addUploadedFileIDIndex(),
+    ...dropRedundantDeviceFilesIndex(),
   ];
 
   static const List<String> _columnNames = [
@@ -427,6 +428,10 @@ class FilesDB with SqlDbBase {
         ON $filesTable($columnUploadedFileID);
       ''',
     ];
+  }
+
+  static List<String> dropRedundantDeviceFilesIndex() {
+    return ['DROP INDEX IF EXISTS df_id_idx;'];
   }
 
   Future<void> clearTable() async {

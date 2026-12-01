@@ -2,10 +2,12 @@ import "dart:io";
 
 import "package:flutter_test/flutter_test.dart";
 import "package:path_provider_platform_interface/path_provider_platform_interface.dart";
+import "package:photo_manager/photo_manager.dart";
 import "package:photos/db/device_files_db.dart";
 import "package:photos/db/files_db.dart";
 import "package:photos/models/file/file.dart";
 import "package:photos/models/file/file_type.dart";
+import "package:tuple/tuple.dart";
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -268,6 +270,73 @@ void main() {
       contains("uploaded_file_id_index"),
     );
   });
+
+  test("drops redundant df_id_idx and keeps autoindex lookup", () async {
+    final db = await files.sqliteAsyncDB;
+    final indexes = await db.getAll(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'device_files'",
+    );
+    final indexNames = indexes.map((r) => r["name"] as String).toSet();
+    expect(indexNames, isNot(contains("df_id_idx")));
+    expect(indexNames, contains("df_path_id_idx"));
+
+    final planRows = await db.getAll(
+      "EXPLAIN QUERY PLAN SELECT path_id FROM device_files WHERE id = ?",
+      ["loc-1"],
+    );
+    expect(
+      planRows.map((r) => r["detail"] as String).join(" | "),
+      contains("sqlite_autoindex_device_files_1"),
+    );
+  });
+
+  test(
+    "updateDeviceCoverWithCount batches updates and preserves should_backup folders",
+    () async {
+      final db = await files.sqliteAsyncDB;
+      await files.clearTable();
+      await db.execute(
+        "INSERT INTO device_collections (id, name, count, cover_id, modified_at, should_backup) "
+        "VALUES ('keep-backup', 'Camera', 5, 'c0', 100, 1), "
+        "('stale-nobackup', 'Temp', 2, 't0', 50, 0)",
+      );
+      await files.insertPathIDToLocalIDMapping({
+        "keep-backup": {"c0"},
+        "stale-nobackup": {"t0"},
+      });
+
+      final albums = [
+        Tuple2(_FakeAssetPathEntity("alb-1", "Screenshots", 12, 500), "s-1"),
+        Tuple2(_FakeAssetPathEntity("alb-2", "Downloads", 3, 600), "d-1"),
+      ];
+
+      expect(await files.updateDeviceCoverWithCount(albums), isTrue);
+      // Re-running with identical metadata makes no changes.
+      expect(await files.updateDeviceCoverWithCount(albums), isFalse);
+      // Changing count triggers an update.
+      expect(
+        await files.updateDeviceCoverWithCount([
+          Tuple2(_FakeAssetPathEntity("alb-1", "Screenshots", 13, 500), "s-1"),
+          albums[1],
+        ]),
+        isTrue,
+      );
+
+      final collections = await db.getAll(
+        "SELECT id, count, should_backup FROM device_collections ORDER BY id",
+      );
+      expect(collections, [
+        {"id": "alb-1", "count": 13, "should_backup": 0},
+        {"id": "alb-2", "count": 3, "should_backup": 0},
+        {"id": "keep-backup", "count": 5, "should_backup": 1},
+      ]);
+      // Deleted non-backed-up folder's device_files mappings were cleaned up;
+      // keep-backup lost its stale device_files entry too (matching pre-existing behavior),
+      // while its should_backup=1 collection row stays.
+      final mappings = await files.getDevicePathIDToLocalIDMap();
+      expect(mappings, isEmpty);
+    },
+  );
 }
 
 EnteFile _storedFile({
@@ -295,4 +364,22 @@ class _PathProvider extends PathProviderPlatform {
 
   @override
   Future<String?> getApplicationDocumentsPath() async => path;
+}
+
+class _FakeAssetPathEntity extends AssetPathEntity {
+  _FakeAssetPathEntity(
+    String id,
+    String name,
+    this._count,
+    int modifiedAtMicros,
+  ) : super(
+        id: id,
+        name: name,
+        lastModified: DateTime.fromMicrosecondsSinceEpoch(modifiedAtMicros),
+      );
+
+  final int _count;
+
+  @override
+  Future<int> get assetCountAsync async => _count;
 }
