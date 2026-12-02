@@ -81,6 +81,9 @@ import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import io.ente.auth.watch.app.R
+import io.ente.auth.watch.rust.Codes
+import io.ente.auth.watch.rust.Entry
+import io.ente.auth.watch.rust.formatCode
 import kotlinx.coroutines.delay
 
 class WatchActivity : ComponentActivity() {
@@ -215,6 +218,7 @@ private fun AuthWatchRoot(
             if (selectedEntry != null) {
                 CodeScreen(
                     entry = selectedEntry,
+                    codes = state.codes,
                     seconds = seconds,
                 )
             } else if (pickingTag) {
@@ -319,6 +323,7 @@ private fun AccountsScreen(
             items(filteredEntries, key = { it.id }) { entry ->
                 AccountCard(
                     entry = entry,
+                    codes = state.codes,
                     seconds = seconds,
                     hideCodes = hideCodes,
                     onClick = { onSelectEntry(entry.id) },
@@ -516,6 +521,7 @@ private fun TagOption(
 @Composable
 private fun AccountCard(
     entry: Entry,
+    codes: Codes?,
     seconds: Long,
     hideCodes: Boolean,
     onClick: () -> Unit,
@@ -523,8 +529,9 @@ private fun AccountCard(
     modifier: Modifier = Modifier,
 ) {
     val label = listOf(entry.issuer, entry.account).filter { it.isNotEmpty() }.joinToString(", ")
-    val codeValue = if (hideCodes) null else entry.code(seconds)
-    val remaining = if (hideCodes) null else (entry.period - seconds % entry.period).toInt()
+    val period = entry.period.toLong()
+    val codeValue = if (hideCodes) null else codes?.code(entry.id, seconds.toULong())
+    val remaining = if (hideCodes) null else (period - seconds % period).toInt()
     val spokenDesc = codeValue?.let {
         "$label, ${stringResource(R.string.code_spoken, it.toCharArray().joinToString(" "))}"
     } ?: label
@@ -582,7 +589,7 @@ private fun AccountCard(
             }
             Spacer(modifier = Modifier.height(4.dp))
             CountdownBar(
-                progress = remaining.toFloat() / entry.period,
+                progress = remaining.toFloat() / period,
                 color = if (isWarning) WatchStyle.warning else WatchStyle.accent,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -591,18 +598,19 @@ private fun AccountCard(
 }
 
 @Composable
-private fun CodeScreen(entry: Entry, seconds: Long) {
+private fun CodeScreen(entry: Entry, codes: Codes?, seconds: Long) {
     val scrollState = rememberScrollState()
-    val codeValue = entry.code(seconds)
+    val period = entry.period.toLong()
+    val codeValue = codes?.code(entry.id, seconds.toULong()) ?: "—"
     val formatted = formatCode(codeValue)
     val spoken = stringResource(R.string.code_spoken, codeValue.toCharArray().joinToString(" "))
-    val remaining = (entry.period - seconds % entry.period).toInt()
+    val remaining = (period - seconds % period).toInt()
     val isWarning = remaining <= 5
     val spokenRemaining = pluralStringResource(R.plurals.seconds_remaining, remaining, remaining)
 
     ScreenScaffold(scrollState = scrollState) { contentPadding ->
         CountdownRing(
-            progress = remaining.toFloat() / entry.period,
+            progress = remaining.toFloat() / period,
             color = if (isWarning) WatchStyle.warning else WatchStyle.accent,
             modifier = Modifier.fillMaxSize().padding(3.dp),
         )
@@ -643,7 +651,7 @@ private fun CodeScreen(entry: Entry, seconds: Long) {
                     modifier = Modifier.semantics { contentDescription = "$spoken, $spokenRemaining" },
                 )
             }
-            val nextCodeValue = entry.code(seconds + entry.period)
+            val nextCodeValue = codes?.code(entry.id, (seconds + period).toULong()) ?: "—"
             val spokenNext = stringResource(
                 R.string.next_code_spoken, nextCodeValue.toCharArray().joinToString(" "),
             )

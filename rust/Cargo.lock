@@ -2401,6 +2401,7 @@ dependencies = [
  "aes-gcm",
  "argon2",
  "cbc 0.2.1",
+ "ente-auth-codes",
  "ente-core",
  "ente-test-support",
  "hex",
@@ -2420,10 +2421,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ente-auth-codes"
+version = "0.0.0"
+dependencies = [
+ "ente-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "ente-auth-frb"
 version = "0.0.0"
 dependencies = [
  "ente-auth",
+ "ente-auth-watch",
  "ente-core",
  "ente-frb-lib",
  "flutter_rust_bridge",
@@ -2435,6 +2448,30 @@ name = "ente-auth-wasm"
 version = "0.0.0"
 dependencies = [
  "ente-wasm-lib",
+]
+
+[[package]]
+name = "ente-auth-watch"
+version = "0.0.0"
+dependencies = [
+ "ente-auth-codes",
+ "ente-core",
+ "flate2",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "ente-auth-watch-uniffi"
+version = "0.0.0"
+dependencies = [
+ "ente-auth-watch",
+ "thiserror 2.0.21",
+ "uniffi",
 ]
 
 [[package]]

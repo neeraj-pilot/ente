@@ -1,0 +1,17 @@
+[package]
+name = "ente-auth-watch"
+edition.workspace = true
+
+[dependencies]
+ente-auth-codes.workspace = true
+ente-core.workspace = true
+flate2.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

@@ -9,6 +9,7 @@ members = [
     "bindings/frb/log",
     "bindings/frb/photos",
     "bindings/napi/photos",
+    "bindings/uniffi/auth-watch",
     "bindings/uniffi/cast",
     "bindings/uniffi/ensu",
     "bindings/uniffi/log",
@@ -27,6 +28,8 @@ members = [
     "crates/accounts",
     "crates/assets",
     "crates/auth",
+    "crates/auth-codes",
+    "crates/auth-watch",
     "crates/cast",
     "crates/collections",
     "crates/contacts",
@@ -65,10 +68,12 @@ dirs = "7.0.0"
 ente-accounts = { path = "crates/accounts" }
 ente-assets = { path = "crates/assets" }
 ente-auth = { path = "crates/auth" }
+ente-auth-codes = { path = "crates/auth-codes" }
+ente-auth-watch = { path = "crates/auth-watch" }
 ente-cast = { path = "crates/cast" }
 ente-collections = { path = "crates/collections" }
 ente-contacts = { path = "crates/contacts" }
-ente-core = { path = "crates/core" }
+ente-core = { path = "crates/core", default-features = false }
 ente-ensu = { path = "crates/ensu" }
 ente-ensu-crypto = { path = "crates/ensu-crypto" }
 ente-exif = { path = "crates/exif" }
