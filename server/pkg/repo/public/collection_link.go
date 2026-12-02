@@ -125,6 +125,9 @@ func (pcr *CollectionLinkRepo) GetCollectionToActivePublicURLMap(ctx context.Con
 		}
 		result[collectionID] = append(result[collectionID], publicUrl)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, stacktrace.Propagate(err, "")
+	}
 	return result, nil
 }
 

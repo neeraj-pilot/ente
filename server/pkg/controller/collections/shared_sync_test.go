@@ -29,8 +29,7 @@ func TestSharedCollectionSyncUsesShareAndCollectionChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	limit := int64(10)
-	changes, err := collectionRepo.GetCollectionsSharedWithUser(shareeID, 1, ente.Photos, &limit)
+	changes, err := collectionRepo.GetCollectionsSharedWithUser(shareeID, 1, ente.Photos)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +50,7 @@ func TestSharedCollectionSyncUsesShareAndCollectionChanges(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	changes, err = collectionRepo.GetCollectionsSharedWithUser(shareeID, 2, ente.Photos, &limit)
+	changes, err = collectionRepo.GetCollectionsSharedWithUser(shareeID, 2, ente.Photos)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +77,7 @@ func TestDeletedCollectionWithActiveShareSyncsAsDeleted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	changes, err := collectionRepo.GetCollectionsSharedWithUser(shareeID, 0, ente.Photos, nil)
+	changes, err := collectionRepo.GetCollectionsSharedWithUser(shareeID, 0, ente.Photos)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +99,7 @@ func TestDeletedCollectionWithActiveShareSyncsAsDeleted(t *testing.T) {
 		t.Fatal("diff sync unexpectedly changed the share row")
 	}
 
-	changes, err = collectionRepo.GetCollectionsSharedWithUser(shareeID, 3, ente.Photos, nil)
+	changes, err = collectionRepo.GetCollectionsSharedWithUser(shareeID, 3, ente.Photos)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +152,7 @@ func TestUnshareEmitsOneRedactedTombstone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	changes, err := collectionRepo.GetCollectionsSharedWithUser(shareeID, deletionTime-1, ente.Photos, nil)
+	changes, err := collectionRepo.GetCollectionsSharedWithUser(shareeID, deletionTime-1, ente.Photos)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +170,7 @@ func TestUnshareEmitsOneRedactedTombstone(t *testing.T) {
 		t.Fatalf("tombstone contains live collection data: %+v", tombstone)
 	}
 
-	changes, err = collectionRepo.GetCollectionsSharedWithUser(shareeID, deletionTime, ente.Photos, nil)
+	changes, err = collectionRepo.GetCollectionsSharedWithUser(shareeID, deletionTime, ente.Photos)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +181,7 @@ func TestUnshareEmitsOneRedactedTombstone(t *testing.T) {
 	if _, err := db.Exec(`UPDATE collections SET name = 'post-unshare secret', updation_time = $1 WHERE collection_id = $2`, deletionTime+1, collectionID); err != nil {
 		t.Fatal(err)
 	}
-	changes, err = collectionRepo.GetCollectionsSharedWithUser(shareeID, deletionTime, ente.Photos, nil)
+	changes, err = collectionRepo.GetCollectionsSharedWithUser(shareeID, deletionTime, ente.Photos)
 	if err != nil {
 		t.Fatal(err)
 	}

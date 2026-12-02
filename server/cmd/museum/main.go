@@ -797,7 +797,8 @@ func main() {
 	//lint:ignore SA1019 Deprecated API will be removed in the future
 	storageAPI.GET("/collections", collectionHandler.Get)
 	storageAPI.GET("/collections/v2", collectionHandler.GetV2)
-	storageAPI.GET("/collections/v3", collectionHandler.GetWithLimit)
+	storageAPI.GET("/collections/v4/owned", collectionHandler.GetOwnedV4)
+	storageAPI.GET("/collections/v4/shared", collectionHandler.GetSharedV4)
 	storageAPI.POST("/collections/share", collectionHandler.Share)
 	storageAPI.POST("/collections/share/batch", collectionHandler.BatchShare)
 	storageAPI.POST("/collections/share/bulk", collectionHandler.BulkShare)
