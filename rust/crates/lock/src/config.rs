@@ -1,5 +1,8 @@
-use crate::{Attempt, Error, SecretMethod, V1_PARAMS, Verifier, create_secret};
+use crate::{
+    Attempt, Error, LEGACY_PIN_LENGTH, PIN_LENGTH, SecretMethod, V1_PARAMS, Verifier, create_secret,
+};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -74,6 +77,8 @@ pub struct Config {
     pub(crate) mem_limit: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) ops_limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pin_length: Option<NonZeroU8>,
 }
 
 impl Config {
@@ -87,6 +92,7 @@ impl Config {
             legacy_pin_hash: None,
             mem_limit: None,
             ops_limit: None,
+            pin_length: None,
         }
     }
 
@@ -95,9 +101,19 @@ impl Config {
         secret: &str,
         auto_lock_ms: i64,
     ) -> Result<Self, Error> {
+        let is_pin = method == SecretMethod::Pin;
+        if is_pin
+            && (secret.len() != usize::from(PIN_LENGTH)
+                || !secret.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err(Error::InvalidPin);
+        }
         let verifier = create_secret(secret)?;
         let mut config = Self::without_secret(false, Some(auto_lock_ms));
         config.set_verifier(method, verifier.hash, verifier.salt);
+        if is_pin {
+            config.pin_length = NonZeroU8::new(PIN_LENGTH);
+        }
         Ok(config)
     }
 
@@ -135,6 +151,10 @@ impl Config {
     }
     pub fn has_legacy_pin(&self) -> bool {
         self.legacy_pin_hash.is_some()
+    }
+    pub fn pin_length(&self) -> Option<u8> {
+        (self.method == Some(LockMethod::Pin))
+            .then(|| self.pin_length.map_or(LEGACY_PIN_LENGTH, NonZeroU8::get))
     }
 
     pub fn with_auto_lock(&self, auto_lock_ms: i64) -> Self {
