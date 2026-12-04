@@ -219,69 +219,94 @@ extension DeviceFiles on FilesDB {
   }) async {
     bool hasUpdated = false;
     try {
-      final db = await sqliteAsyncDB;
-      final Set<String> existingPathIds = await getDevicePathIDs();
-      for (Tuple2<AssetPathEntity, String> tup in devicePathInfo) {
+      // Resolve platform-channel asset counts before taking the SQLite write lock.
+      final resolvedEntries =
+          <
+            ({
+              AssetPathEntity pathEntity,
+              int assetCount,
+              String localID,
+              int modifiedAt,
+            })
+          >[];
+      for (final tup in devicePathInfo) {
         final AssetPathEntity pathEntity = tup.item1;
-        final assetCount = await pathEntity.assetCountAsync;
-        final String localID = tup.item2;
-        final int modifiedAt =
-            pathEntity.lastModified?.microsecondsSinceEpoch ?? 0;
-        final updatedRows = await db.execute(
-          '''
-            INSERT INTO device_collections (id, name, count, cover_id, modified_at, should_backup)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-              name = excluded.name,
-              count = excluded.count,
-              cover_id = excluded.cover_id,
-              modified_at = excluded.modified_at
-            WHERE device_collections.name IS NOT excluded.name
-              OR device_collections.count IS NOT excluded.count
-              OR device_collections.cover_id IS NOT excluded.cover_id
-              OR device_collections.modified_at IS NOT excluded.modified_at
-            RETURNING id;
-          ''',
-          [
-            pathEntity.id,
-            pathEntity.name,
-            assetCount,
-            localID,
-            modifiedAt,
-            shouldBackup ? _sqlBoolTrue : _sqlBoolFalse,
-          ],
+        final int assetCount = await pathEntity.assetCountAsync;
+        resolvedEntries.add((
+          pathEntity: pathEntity,
+          assetCount: assetCount,
+          localID: tup.item2,
+          modifiedAt: pathEntity.lastModified?.microsecondsSinceEpoch ?? 0,
+        ));
+      }
+
+      final db = await sqliteAsyncDB;
+      await db.writeTransaction((tx) async {
+        final existingRows = await tx.getAll(
+          'SELECT id FROM device_collections',
         );
-        if (updatedRows.isNotEmpty) {
+        final existingPathIds = <String>{
+          for (final row in existingRows) row['id'] as String,
+        };
+        for (final entry in resolvedEntries) {
+          final updatedRows = await tx.execute(
+            '''
+              INSERT INTO device_collections (id, name, count, cover_id, modified_at, should_backup)
+              VALUES (?, ?, ?, ?, ?, ?)
+              ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                count = excluded.count,
+                cover_id = excluded.cover_id,
+                modified_at = excluded.modified_at
+              WHERE device_collections.name IS NOT excluded.name
+                OR device_collections.count IS NOT excluded.count
+                OR device_collections.cover_id IS NOT excluded.cover_id
+                OR device_collections.modified_at IS NOT excluded.modified_at
+              RETURNING id;
+            ''',
+            [
+              entry.pathEntity.id,
+              entry.pathEntity.name,
+              entry.assetCount,
+              entry.localID,
+              entry.modifiedAt,
+              shouldBackup ? _sqlBoolTrue : _sqlBoolFalse,
+            ],
+          );
+          if (updatedRows.isNotEmpty) {
+            _logger.info(
+              "Updated ${updatedRows.length} rows for ${entry.pathEntity.name}",
+            );
+            hasUpdated = true;
+          }
+        }
+        existingPathIds.removeAll(
+          resolvedEntries.map((e) => e.pathEntity.id).toSet(),
+        );
+        if (existingPathIds.isNotEmpty) {
           _logger.info(
-            "Updated ${updatedRows.length} rows for ${pathEntity.name}",
+            'Deleting non-backed up pathIds from local '
+            '$existingPathIds',
           );
-          hasUpdated = true;
+          for (final String pathID in existingPathIds) {
+            // Keep folder backup settings after Free up space deletes their files.
+            final deletedRows = await tx.execute(
+              '''
+              DELETE FROM device_collections WHERE id = ? AND should_backup = $_sqlBoolFalse
+              RETURNING id;
+            ''',
+              [pathID],
+            );
+            hasUpdated |= deletedRows.isNotEmpty;
+            await tx.execute(
+              '''
+              DELETE FROM device_files WHERE path_id = ?;
+            ''',
+              [pathID],
+            );
+          }
         }
-      }
-      existingPathIds.removeAll(devicePathInfo.map((e) => e.item1.id).toSet());
-      if (existingPathIds.isNotEmpty) {
-        _logger.info(
-          'Deleting non-backed up pathIds from local '
-          '$existingPathIds',
-        );
-        for (String pathID in existingPathIds) {
-          // Keep folder backup settings after Free up space deletes their files.
-          final deletedRows = await db.execute(
-            '''
-            DELETE FROM device_collections WHERE id = ? AND should_backup = $_sqlBoolFalse
-            RETURNING id;
-          ''',
-            [pathID],
-          );
-          hasUpdated |= deletedRows.isNotEmpty;
-          await db.execute(
-            '''
-            DELETE FROM device_files WHERE path_id = ?;
-          ''',
-            [pathID],
-          );
-        }
-      }
+      });
       return hasUpdated;
     } catch (e) {
       _logger.severe("failed to save path names", e);

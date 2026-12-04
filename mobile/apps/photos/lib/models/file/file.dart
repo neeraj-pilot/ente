@@ -195,14 +195,23 @@ class EnteFile {
   String get downloadUrl =>
       FileUrl.getLegacyUrl(uploadedFileID!, FileUrlType.download);
 
+  bool pubMmdMightContainKey(String key) {
+    if (_pubMmd != null) return true;
+    final raw = pubMmdEncodedJson;
+    return raw != null && raw.length > 2 && raw.contains(key);
+  }
+
   String? get caption {
+    if (!pubMmdMightContainKey(captionKey)) return null;
     return pubMagicMetadata?.caption;
   }
 
   String? debugCaption;
 
   String get displayName {
-    if (pubMagicMetadata != null && pubMagicMetadata!.editedName != null) {
+    if (pubMmdMightContainKey(editNameKey) &&
+        pubMagicMetadata != null &&
+        pubMagicMetadata!.editedName != null) {
       return pubMagicMetadata!.editedName!;
     }
     if (title == null && kDebugMode) _logger.severe('File title is null');
@@ -229,21 +238,25 @@ class EnteFile {
       // materializing and retaining PubMagicMetadata for every gallery file.
       _width = 0;
       _height = 0;
-      try {
-        final metadata = jsonDecode(pubMmdEncodedJson ?? '{}');
-        if (metadata is Map<String, dynamic>) {
-          _width =
-              PubMagicMetadata.safeParseInt(metadata[widthKey], widthKey) ?? 0;
-          _height =
-              PubMagicMetadata.safeParseInt(metadata[heightKey], heightKey) ??
-              0;
+      final raw = pubMmdEncodedJson;
+      if (raw != null && raw.length > 2) {
+        try {
+          final metadata = jsonDecode(raw);
+          if (metadata is Map<String, dynamic>) {
+            _width =
+                PubMagicMetadata.safeParseInt(metadata[widthKey], widthKey) ??
+                0;
+            _height =
+                PubMagicMetadata.safeParseInt(metadata[heightKey], heightKey) ??
+                0;
+          }
+        } on FormatException catch (error, stackTrace) {
+          _logger.severe(
+            "Failed to decode public metadata dimensions for file $tag",
+            error,
+            stackTrace,
+          );
         }
-      } on FormatException catch (error, stackTrace) {
-        _logger.severe(
-          "Failed to decode public metadata dimensions for file $tag",
-          error,
-          stackTrace,
-        );
       }
     }
     _dimensionsDecoded = true;

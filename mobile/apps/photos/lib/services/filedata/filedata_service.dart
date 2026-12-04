@@ -68,6 +68,7 @@ class FileDataService {
       _logger.fine("Skipping file data sync in local gallery mode");
       return;
     }
+    bool didSyncAnyPage = false;
     try {
       bool hasMoreData = false;
       do {
@@ -86,10 +87,11 @@ class FileDataService {
         await _prefs.setInt("fd.lastSyncTime", maxUpdatedAt);
         _logger.info('found ${result.length} fd entries');
         hasMoreData = result.isNotEmpty;
-        previewIds = await MLDataDB.instance.getFileIDsVidPreview();
+        didSyncAnyPage |= hasMoreData;
       } while (hasMoreData);
+      previewIds = await MLDataDB.instance.getFileIDsVidPreview();
     } catch (e) {
-      if (previewIds.isEmpty) {
+      if (previewIds.isEmpty || didSyncAnyPage) {
         previewIds = await MLDataDB.instance.getFileIDsVidPreview();
       }
       _logger.severe("Failed to syncDiff", e);

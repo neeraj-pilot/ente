@@ -4,6 +4,7 @@ import "dart:io";
 
 import "package:collection/collection.dart";
 import "package:connectivity_plus/connectivity_plus.dart";
+import "package:flutter/foundation.dart";
 import "package:logging/logging.dart";
 import "package:photos/core/configuration.dart";
 import "package:photos/core/event_bus.dart";
@@ -597,8 +598,17 @@ class GalleryDownloadQueueService {
     Bus.instance.fire(GalleryDownloadsUpdatedEvent());
   }
 
+  @visibleForTesting
+  String serializeQueuedFile(EnteFile file, {required bool persistToFilesDB}) =>
+      _serializeQueuedFile(file, persistToFilesDB: persistToFilesDB);
+
+  @visibleForTesting
+  EnteFile? deserializeQueuedFile(String? sourceFileJson) =>
+      _deserializeQueuedFile(sourceFileJson);
+
   String _serializeQueuedFile(EnteFile file, {required bool persistToFilesDB}) {
     return jsonEncode({
+      "generatedID": file.generatedID,
       "uploadedFileID": file.uploadedFileID,
       "ownerID": file.ownerID,
       "collectionID": file.collectionID,
@@ -642,6 +652,7 @@ class GalleryDownloadQueueService {
         return null;
       }
       final file = EnteFile()
+        ..generatedID = map["generatedID"] as int?
         ..uploadedFileID = map["uploadedFileID"] as int?
         ..ownerID = map["ownerID"] as int?
         ..collectionID = map["collectionID"] as int?

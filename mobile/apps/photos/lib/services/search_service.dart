@@ -144,10 +144,7 @@ class SearchService {
     }
   }
 
-  Map<User, List<EnteFile>> _directContactsWithSharedFiles(
-    List<EnteFile> allFiles, {
-    String? lowerCaseQuery,
-  }) {
+  Map<User, List<EnteFile>> _matchingDirectContacts({String? lowerCaseQuery}) {
     final ownerUserId = Configuration.instance.getUserID()!;
     final userDetails = UserService.instance.getCachedUserDetails();
     final directContacts =
@@ -164,11 +161,23 @@ class SearchService {
         );
 
     final contactsToFiles = <User, List<EnteFile>>{};
-    final contactsByUserId = <int, User>{};
     for (final contact in directContacts) {
       contactsToFiles[contact] = [];
-      contactsByUserId[contact.id] = contact;
     }
+    return contactsToFiles;
+  }
+
+  Map<User, List<EnteFile>> _directContactsWithSharedFiles(
+    List<EnteFile> allFiles, {
+    String? lowerCaseQuery,
+    Map<User, List<EnteFile>>? initialContacts,
+  }) {
+    final contactsToFiles =
+        initialContacts ??
+        _matchingDirectContacts(lowerCaseQuery: lowerCaseQuery);
+    final contactsByUserId = <int, User>{
+      for (final contact in contactsToFiles.keys) contact.id: contact,
+    };
 
     for (final file in allFiles) {
       if (file.isOwner) {
@@ -793,20 +802,28 @@ class SearchService {
     BuildContext context,
     String query,
   ) async {
-    final List<GenericSearchResult> searchResults = [];
-    final List<EnteFile> allFiles = await getAllFilesForSearch();
+    final lowerQuery = query.toLowerCase();
+    final matchingTypes = <(FileType, String)>[];
     for (var fileType in FileType.values) {
       if (!context.mounted) return const [];
       final String fileTypeString = getHumanReadableString(context, fileType);
-      if (fileTypeString.toLowerCase().startsWith(query.toLowerCase())) {
-        final matchedFiles = allFiles
-            .where((e) => e.fileType == fileType)
-            .toList();
-        if (matchedFiles.isNotEmpty) {
-          searchResults.add(
-            _buildFileTypeSearchResult(fileType, fileTypeString, matchedFiles),
-          );
-        }
+      if (fileTypeString.toLowerCase().startsWith(lowerQuery)) {
+        matchingTypes.add((fileType, fileTypeString));
+      }
+    }
+    if (matchingTypes.isEmpty) {
+      return const [];
+    }
+    final List<GenericSearchResult> searchResults = [];
+    final List<EnteFile> allFiles = await getAllFilesForSearch();
+    for (final (fileType, fileTypeString) in matchingTypes) {
+      final matchedFiles = allFiles
+          .where((e) => e.fileType == fileType)
+          .toList();
+      if (matchedFiles.isNotEmpty) {
+        searchResults.add(
+          _buildFileTypeSearchResult(fileType, fileTypeString, matchedFiles),
+        );
       }
     }
     return searchResults;
@@ -864,7 +881,7 @@ class SearchService {
     if (query.isEmpty) {
       return searchResults;
     }
-    final RegExp pattern = RegExp(query, caseSensitive: false);
+    final lowerQuery = query.toLowerCase();
     final List<EnteFile> allFiles = await getAllFilesForSearch();
     final List<EnteFile> captionMatch = <EnteFile>[];
     final List<EnteFile> displayNameMatch = <EnteFile>[];
@@ -872,25 +889,27 @@ class SearchService {
     final Map<String, List<EnteFile>> cameraMakeToFiles = {};
     final Map<String, List<EnteFile>> cameraModelToFiles = {};
     for (EnteFile eachFile in allFiles) {
-      if (eachFile.caption != null && pattern.hasMatch(eachFile.caption!)) {
+      final caption = eachFile.caption;
+      if (caption != null && caption.toLowerCase().contains(lowerQuery)) {
         captionMatch.add(eachFile);
       }
-      if (pattern.hasMatch(eachFile.displayName)) {
+      if (eachFile.displayName.toLowerCase().contains(lowerQuery)) {
         displayNameMatch.add(eachFile);
       }
-      if (eachFile.uploaderName != null &&
-          pattern.hasMatch(eachFile.uploaderName!)) {
-        if (!uploaderToFile.containsKey(eachFile.uploaderName!)) {
-          uploaderToFile[eachFile.uploaderName!] = [];
+      final uploader = eachFile.uploaderName;
+      if (uploader != null && uploader.toLowerCase().contains(lowerQuery)) {
+        if (!uploaderToFile.containsKey(uploader)) {
+          uploaderToFile[uploader] = [];
         }
-        uploaderToFile[eachFile.uploaderName!]!.add(eachFile);
+        uploaderToFile[uploader]!.add(eachFile);
       }
       final cameraMake = eachFile.cameraMake;
-      if (cameraMake != null && pattern.hasMatch(cameraMake)) {
+      if (cameraMake != null && cameraMake.toLowerCase().contains(lowerQuery)) {
         cameraMakeToFiles.putIfAbsent(cameraMake, () => []).add(eachFile);
       }
       final cameraModel = eachFile.cameraModel;
-      if (cameraModel != null && pattern.hasMatch(cameraModel)) {
+      if (cameraModel != null &&
+          cameraModel.toLowerCase().contains(lowerQuery)) {
         cameraModelToFiles.putIfAbsent(cameraModel, () => []).add(eachFile);
       }
     }
@@ -1958,10 +1977,17 @@ class SearchService {
     await _warmContactsCacheIfNeeded();
     final int ownerID = Configuration.instance.getUserID()!;
     final lowerCaseQuery = query.toLowerCase();
+    final matchingContacts = _matchingDirectContacts(
+      lowerCaseQuery: lowerCaseQuery,
+    );
+    if (matchingContacts.isEmpty) {
+      return <GenericSearchResult>[];
+    }
     final allFiles = await getAllFilesForSearch();
     final peopleToSharedFiles = _directContactsWithSharedFiles(
       allFiles,
       lowerCaseQuery: lowerCaseQuery,
+      initialContacts: matchingContacts,
     );
     final peopleToSharedAlbums = _incomingContactCollectionsByUserId(
       ownerID,

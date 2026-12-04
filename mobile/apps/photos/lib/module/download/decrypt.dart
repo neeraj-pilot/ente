@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:ente_crypto/ente_crypto.dart';
 import 'package:ente_pure_utils/ente_pure_utils.dart';
+import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
 import 'package:photos/core/configuration.dart';
 import 'package:photos/core/network/network.dart';
@@ -22,8 +23,23 @@ export 'package:photos/module/download/download_error.dart';
 
 final _logger = Logger('file_download_util');
 
+String _tempFileKey(EnteFile file) =>
+    file.generatedID?.toString() ?? 'u_${file.uploadedFileID}';
+
 String getEncryptedFilePath(EnteFile file) =>
-    '${Configuration.instance.getTempDirectory()}${file.generatedID}.encrypted';
+    '${Configuration.instance.getTempDirectory()}${_tempFileKey(file)}.encrypted';
+
+@visibleForTesting
+String getDecryptedFilePath(EnteFile file) =>
+    '${Configuration.instance.getTempDirectory()}${_tempFileKey(file)}.decrypted';
+
+Future<void> _deleteIfExists(File file) async {
+  try {
+    if (await file.exists()) {
+      await file.delete();
+    }
+  } catch (_) {}
+}
 
 Future<File?> _downloadAndDecryptPublicFile(
   EnteFile file, {
@@ -96,16 +112,21 @@ Future<File?> _downloadAndDecryptPublicFile(
         error,
         stackTrace,
       );
+      await _deleteIfExists(File(encryptedFilePath));
+      await _deleteIfExists(File(decryptedFilePath));
       if (error is StreamPullErr && metadata.encryptedFileSha1 != null) {
         throw DownloadDecryptionError(metadata.encryptedFileSha1!);
       }
       return null;
     }
+    await _deleteIfExists(File(encryptedFilePath));
     return File(decryptedFilePath);
   } catch (error, stackTrace) {
     if (error is DownloadDecryptionError) {
       rethrow;
     }
+    await _deleteIfExists(File(encryptedFilePath));
+    await _deleteIfExists(File(decryptedFilePath));
     _logger.severe('$logPrefix failed to download', error, stackTrace);
     return null;
   }
@@ -128,15 +149,17 @@ Future<File?> downloadAndDecrypt(
   _logger.info(
     '$logPrefix starting download ${formatBytes(file.fileSize ?? 0)}',
   );
-  final tempDir = Configuration.instance.getTempDirectory();
   var encryptedFilePath = getEncryptedFilePath(file);
   var encryptedFile = File(encryptedFilePath);
 
   final startTime = DateTime.now().millisecondsSinceEpoch;
 
+  final bool usedResumableDownload =
+      forceResumableDownload ||
+      downloadManager.enableResumableDownload(file.fileSize);
+
   try {
-    if (forceResumableDownload ||
-        downloadManager.enableResumableDownload(file.fileSize)) {
+    if (usedResumableDownload) {
       final DownloadResult result = await downloadManager.download(
         file.uploadedFileID!,
         file.displayName,
@@ -190,7 +213,7 @@ Future<File?> downloadAndDecrypt(
       '$logPrefix download completed: ${formatBytes(sizeInBytes)}, avg speed: ${speedInKBps.toStringAsFixed(2)} KB/s',
     );
 
-    final decryptedFilePath = '$tempDir${file.generatedID}.decrypted';
+    final decryptedFilePath = getDecryptedFilePath(file);
     final fakeProgress = file.fileType == FileType.video
         ? FakePeriodicProgress(
             callback: (_) {
@@ -213,6 +236,17 @@ Future<File?> downloadAndDecrypt(
       );
     } catch (error, stackTrace) {
       fakeProgress?.stop();
+      if (isDeviceStorageFullError(error)) {
+        if (!usedResumableDownload) {
+          final encryptedArtifact = File(encryptedFilePath);
+          if (await encryptedArtifact.exists()) {
+            try {
+              await encryptedArtifact.delete();
+            } catch (_) {}
+          }
+        }
+        rethrow;
+      }
       final metadata = await _fileMetadataForLogging(file, encryptedFilePath);
       _logger.severe(
         'Critical: $logPrefix failed to decrypt, ${metadata.log}',
