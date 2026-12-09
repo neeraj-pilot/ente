@@ -347,6 +347,24 @@ Codes are generated on your device, so Ente Auth keeps working on a signed-in de
 
 Due to E2EE, the server doesn't know anything about your codes. Everything is encrypted, including the tags, type, account, issuer, notes, pinned or trash status, etc.
 
+If you turn on website icons, the domains you fetch icons for are sent to Ente's icon server. Learn more about [what is shared when you use website icons](#website-icons-privacy).
+
+### What does Ente Auth share when I use website icons? {#website-icons-privacy}
+
+[Website icons](/auth/features/#website-icons) are off by default. With them on, Ente Auth sends a website's domain, for example `example.com`, to Ente's icon server at `icons.ente.com` when you fetch its icon in the icon picker, and when it shows a code that uses a website icon. Your codes, secrets and account details are never sent.
+
+With this setting on, the domain becomes visible to Ente's icon server and the third-party services it uses. This is information that is otherwise end-to-end encrypted.
+
+- Ente's icon server runs on a third-party hosting provider. As with any request, the server and its hosting provider can see your IP address. Requests are not logged or linked to your account.
+- To find the icon, the server asks a third-party icon service or the website itself. They see the domain and Ente's server, not your device, IP address or account.
+- Icons are saved encrypted on your device and refreshed about once a week. Turning the setting off, or logging out, deletes them.
+- Your icon choice syncs with the code. Other devices show it only if the setting is on there. The web app does not show website icons.
+- If you self-host Ente, the app still uses `icons.ente.com` for website icons.
+
+The icon server's code is [open source](https://github.com/ente/ente/tree/main/infra/workers/icons).
+
+To stop sharing domains, turn off `Settings > General > Use website icons`. Codes that used a website icon go back to the built-in or default icon.
+
 ### Why did only some of my codes import? {#partial-import}
 
 An import may skip entries it cannot read. Check that you selected the [correct import option for the exported file](/auth/migration/import#choose-import-format), then compare the imported entries with your original authenticator and [verify the codes](/auth/migration/import#verify-import).
