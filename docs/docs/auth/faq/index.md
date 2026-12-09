@@ -355,8 +355,8 @@ Only the addresses of the websites you pick an icon for, for example `example.co
 
 When you fetch a website's icon, Ente's icon server at `icons.ente.com` learns that someone at your IP address asked for that website. It does not learn which Ente account you are. This is information that is otherwise end-to-end encrypted. If you would rather not reveal it for a particular service, pick a built-in icon for that code instead.
 
-- Ente's icon server runs on a third-party hosting provider. As with any request, the server and its hosting provider can see your IP address. Requests are not logged or linked to your account.
-- To find the icon, the server asks a third-party icon service or the website itself. They see the website address and Ente's server, not your device, IP address or account.
+- Ente's icon server runs on Cloudflare. As with any request, the server and Cloudflare can see your IP address. Ente does not log requests or link them to your account.
+- To find the icon, the server asks Google's favicon service first. If Google has none, it asks the website itself. They see the website address and a request from Cloudflare, not your device, IP address or account.
 - Icons are saved encrypted on your device, so the address is not sent every time you open the app. The app sends it again about once a week to refresh the icon. Each other device where the setting is on does the same.
 - Turning the setting off, or logging out, deletes the saved icons.
 - If you self-host Ente, the app still uses `icons.ente.com` for website icons.
