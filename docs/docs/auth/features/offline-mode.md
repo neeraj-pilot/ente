@@ -9,7 +9,7 @@ Ente Auth can be used without an account by choosing **Use without backups**. In
 
 Desktop and direct-download Android builds may still contact Ente to check for app updates when launched, including in offline mode.
 
-If you turn on **Use website icons**, the app also contacts Ente's icon server to fetch those icons, including in offline mode. Learn more about [what is shared when you use website icons](/auth/faq/#website-icons-privacy).
+If you turn on **Use website icons** and pick a website icon for a code, the app also contacts Ente's icon server to fetch that icon, including in offline mode. Learn more about [what is shared when you use website icons](/auth/faq/#website-icons-privacy).
 
 ## How offline storage works
 
