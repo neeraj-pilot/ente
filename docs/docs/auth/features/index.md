@@ -13,6 +13,22 @@ This page outlines the key features available in Ente Auth.
 
 Ente Auth supports the icon pack provided by [simple-icons](https://github.com/simple-icons/simple-icons). If an icon you need is missing, please refer to the [docs/adding-icons](https://github.com/ente/ente/blob/main/mobile/apps/auth/docs/adding-icons.md) guide for instructions on how to contribute.
 
+#### Website icons {#website-icons}
+
+If Ente Auth has no built-in icon for a service, use the website's own icon. Turning the setting on only lets you pick website icons. Each code keeps its current icon until you pick a website icon for it.
+
+1. Open `Settings > General` and turn on **Use website icons**. You can also turn it on from the icon picker.
+2. Long-press (mobile) or right-click (desktop) a code and select "Edit".
+3. Tap the icon at the top to open the icon picker.
+4. Type the website's address, for example `example.com`, and tap **Fetch**.
+5. Tap **Use website icon**.
+
+If you see "No website icon found", the website has no icon Ente Auth can use, so pick a built-in icon instead. If you see "Couldn't fetch website icon", check your connection and tap **Retry**.
+
+Your choice syncs with the code. To see the icon on another device, turn on **Use website icons** there too. The web app does not show website icons.
+
+Website icons are off by default. Learn more about [what is shared when you use website icons](/auth/faq/#website-icons-privacy).
+
 ### Search
 
 ![Typed GitHub search with filtered result on Ente Auth mobile](https://docs-assets.ente.com/screenshots/auth-search-typed.png){width=320px}
