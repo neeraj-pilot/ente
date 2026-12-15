@@ -155,6 +155,7 @@ class _TwoFactorAuthenticationPageState
               const SizedBox(height: 32),
               Pinput(
                 length: 6,
+                enableInteractiveSelection: false,
                 controller: _pinController,
                 autofocus: true,
                 keyboardType: TextInputType.number,

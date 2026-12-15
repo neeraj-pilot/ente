@@ -51,6 +51,7 @@ ThemeData _buildAuthTheme(Brightness brightness) {
       scrolledUnderElevation: 0,
     ),
     drawerTheme: DrawerThemeData(
+      scrimColor: Colors.black54,
       backgroundColor: colors.backgroundBase,
       surfaceTintColor: Colors.transparent,
     ),

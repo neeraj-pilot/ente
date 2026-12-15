@@ -7,16 +7,13 @@ Widget buildWithLegacyMaterial(BuildContext context, Widget? child) {
   );
 }
 
-WidgetBuilder materialSheetBuilder(
-  BuildContext context,
-  WidgetBuilder builder,
-) {
-  final theme = Theme.of(context);
-  return (_) => Theme(
-    data: theme,
-    child: Material(
-      type: MaterialType.transparency,
-      child: Builder(builder: builder),
+WidgetBuilder materialSheetBuilder(BuildContext context, Widget child) {
+  final sheet = Localizations.override(
+    context: context,
+    child: Theme(
+      data: Theme.of(context),
+      child: Material(type: MaterialType.transparency, child: child),
     ),
   );
+  return (_) => sheet;
 }

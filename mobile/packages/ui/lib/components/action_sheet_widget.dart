@@ -32,8 +32,9 @@ Future<ButtonResult?> showActionSheet({
     context: context,
     isDismissible: isDismissible,
     enableDrag: enableDrag,
-    builder: materialSheetBuilder(context, (_) {
-      return ActionSheetWidget(
+    builder: materialSheetBuilder(
+      context,
+      ActionSheetWidget(
         title: title,
         bodyWidget: bodyWidget,
         body: body,
@@ -41,8 +42,8 @@ Future<ButtonResult?> showActionSheet({
         actionButtons: buttons,
         actionSheetType: actionSheetType,
         isCheckIconGreen: isCheckIconGreen,
-      );
-    }),
+      ),
+    ),
   );
 }
 

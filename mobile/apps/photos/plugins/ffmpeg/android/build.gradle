@@ -2,7 +2,6 @@ import java.security.MessageDigest
 
 plugins {
     id 'com.android.library'
-    id 'org.jetbrains.kotlin.android'
 }
 
 group 'io.ente.ffmpeg'

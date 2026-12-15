@@ -29,9 +29,10 @@ class VideoExifRowItem extends StatelessWidget {
       label = "${currentProps.videoInfo} ..";
       onTap = () => showBarModalBottomSheet(
         context: context,
-        builder: materialSheetBuilder(context, (_) {
-          return VideoExifDialog(props: currentProps);
-        }),
+        builder: materialSheetBuilder(
+          context,
+          VideoExifDialog(props: currentProps),
+        ),
         shape: const RoundedRectangleBorder(
           side: BorderSide(width: 0),
           borderRadius: BorderRadius.vertical(top: Radius.circular(5)),

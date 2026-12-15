@@ -68,6 +68,7 @@ class ComponentTheme {
         labelSmall: TextStyles.tiny,
       ),
       popupMenuTheme: PopupMenuThemeData(color: colors.fillLight),
+      drawerTheme: const DrawerThemeData(scrimColor: Colors.black54),
       bottomSheetTheme: const BottomSheetThemeData(
         modalBarrierColor: Colors.black54,
       ),

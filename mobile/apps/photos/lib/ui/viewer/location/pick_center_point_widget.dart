@@ -27,9 +27,10 @@ Future<Location?> showPickCenterPointSheet(
 }) async {
   return await showBarModalBottomSheet(
     context: context,
-    builder: materialSheetBuilder(context, (_) {
-      return PickCenterPointWidget(locationTagName);
-    }),
+    builder: materialSheetBuilder(
+      context,
+      PickCenterPointWidget(locationTagName),
+    ),
     shape: const RoundedRectangleBorder(
       side: BorderSide(width: 0),
       borderRadius: BorderRadius.vertical(top: Radius.circular(5)),

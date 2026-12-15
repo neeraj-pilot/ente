@@ -29,12 +29,13 @@ void showEditLocationSheet(
 ) {
   showBarModalBottomSheet(
     context: context,
-    builder: materialSheetBuilder(context, (_) {
-      return LocationTagStateProvider(
+    builder: materialSheetBuilder(
+      context,
+      LocationTagStateProvider(
         locationTagEntity: locationTagEntity,
         const EditLocationSheet(),
-      );
-    }),
+      ),
+    ),
     shape: const RoundedRectangleBorder(
       side: BorderSide(width: 0),
       borderRadius: BorderRadius.vertical(top: Radius.circular(5)),

@@ -603,9 +603,10 @@ class _FileSelectionActionsWidgetState
         ],
       ),
       context: context,
-      builder: materialSheetBuilder(context, (_) {
-        return UpdateLocationDataWidget(widget.selectedFiles.files.toList());
-      }),
+      builder: materialSheetBuilder(
+        context,
+        UpdateLocationDataWidget(widget.selectedFiles.files.toList()),
+      ),
     );
   }
 

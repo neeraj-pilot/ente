@@ -12,17 +12,21 @@ void main() {
       final theme = ThemeData.dark().copyWith(
         iconTheme: const IconThemeData(color: iconColor),
       );
-      Widget app(ThemeData theme, Widget home) => MaterialApp(
+      Widget app(String language, ThemeData theme, Widget home) => MaterialApp(
         builder: buildWithLegacyMaterial,
         theme: theme,
-        locale: const Locale('fr'),
+        locale: Locale(language),
         supportedLocales: StringsLocalizations.supportedLocales,
         localizationsDelegates: StringsLocalizations.localizationsDelegates,
         home: home,
       );
 
       await tester.pumpWidget(
-        app(ThemeData.light(), app(theme, const Scaffold(body: Text('Open')))),
+        app(
+          'en',
+          ThemeData.light(),
+          app('fr', theme, const Scaffold(body: Text('Open'))),
+        ),
       );
       await tester.pumpAndSettle();
       final context = tester.element(find.text('Open'));

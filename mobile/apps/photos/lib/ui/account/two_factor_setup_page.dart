@@ -200,6 +200,7 @@ class _TwoFactorSetupPageState extends State<TwoFactorSetupPage>
           padding: const EdgeInsets.fromLTRB(40, 0, 40, 0),
           child: Pinput(
             length: 6,
+            enableInteractiveSelection: false,
             onCompleted: (String code) {
               _enableTwoFactor(code);
             },
