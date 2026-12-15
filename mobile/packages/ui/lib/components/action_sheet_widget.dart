@@ -7,7 +7,8 @@ import 'package:ente_ui/components/separators.dart';
 import 'package:ente_ui/theme/colors.dart';
 import 'package:ente_ui/theme/effects.dart';
 import 'package:ente_ui/theme/ente_theme.dart';
-import 'package:flutter/material.dart';
+import 'package:ente_ui/theme/material_compatibility.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:modal_bottom_sheet/modal_bottom_sheet.dart';
 
 enum ActionSheetType { defaultActionSheet, iconOnly }
@@ -31,7 +32,7 @@ Future<ButtonResult?> showActionSheet({
     context: context,
     isDismissible: isDismissible,
     enableDrag: enableDrag,
-    builder: (_) {
+    builder: materialSheetBuilder(context, (_) {
       return ActionSheetWidget(
         title: title,
         bodyWidget: bodyWidget,
@@ -41,7 +42,7 @@ Future<ButtonResult?> showActionSheet({
         actionSheetType: actionSheetType,
         isCheckIconGreen: isCheckIconGreen,
       );
-    },
+    }),
   );
 }
 

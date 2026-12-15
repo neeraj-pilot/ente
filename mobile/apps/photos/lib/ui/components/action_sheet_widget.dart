@@ -2,7 +2,8 @@ import "dart:io";
 
 import "package:ente_components/ente_components.dart";
 import "package:ente_strings/ente_strings.dart";
-import 'package:flutter/material.dart';
+import 'package:ente_ui/theme/material_compatibility.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:modal_bottom_sheet/modal_bottom_sheet.dart';
 import 'package:photos/models/button_result.dart';
 import 'package:photos/ui/components/buttons/button_component_adapter.dart';
@@ -34,7 +35,7 @@ Future<ButtonResult?> showActionSheet({
     context: context,
     isDismissible: isDismissible,
     enableDrag: enableDrag,
-    builder: (_) {
+    builder: materialSheetBuilder(context, (_) {
       return LegacyActionSheetWidget(
         title: title,
         illustration: illustration,
@@ -45,7 +46,7 @@ Future<ButtonResult?> showActionSheet({
         actionSheetType: actionSheetType,
         isCheckIconGreen: isCheckIconGreen,
       );
-    },
+    }),
   );
 }
 

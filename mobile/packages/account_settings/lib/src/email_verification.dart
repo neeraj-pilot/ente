@@ -1,7 +1,7 @@
 import 'package:ente_account_settings/src/account_settings_host.dart';
 import 'package:ente_account_settings/src/ui/verify_password_page.dart';
 import 'package:ente_frb/accounts.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 Future<void> setEmailVerification(BuildContext context, bool enabled) async {
   final host = AccountSettings.instance.host;

@@ -1,5 +1,5 @@
 import 'package:ente_components/ente_components.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 final lightThemeData = _buildAuthTheme(Brightness.light);
 final darkThemeData = _buildAuthTheme(Brightness.dark);
@@ -55,6 +55,7 @@ ThemeData _buildAuthTheme(Brightness brightness) {
       surfaceTintColor: Colors.transparent,
     ),
     bottomSheetTheme: BottomSheetThemeData(
+      modalBarrierColor: Colors.black54,
       backgroundColor: colors.backgroundBase,
       surfaceTintColor: Colors.transparent,
     ),
@@ -63,6 +64,7 @@ ThemeData _buildAuthTheme(Brightness brightness) {
       surfaceTintColor: Colors.transparent,
     ),
     dialogTheme: DialogThemeData(
+      barrierColor: Colors.black54,
       backgroundColor: colors.fillLight,
       surfaceTintColor: Colors.transparent,
       titleTextStyle: TextStyles.h2.copyWith(color: colors.textBase),
