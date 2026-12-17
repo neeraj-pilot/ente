@@ -3,13 +3,16 @@ import "dart:io";
 import 'dart:typed_data';
 
 import 'package:ente_crypto/ente_crypto.dart';
+import 'package:ente_photos_platform/ente_photos_platform.dart';
 import "package:ente_pure_utils/ente_pure_utils.dart"
     show deleteFileSystemEntityIfPresent;
 import "package:exif_reader/exif_reader.dart";
+import "package:flutter/foundation.dart" show visibleForTesting;
 import 'package:logging/logging.dart';
 import 'package:native_video_editor/native_video_editor.dart';
 import 'package:path/path.dart';
 import 'package:photo_manager/photo_manager.dart';
+import "package:photos/core/configuration.dart";
 import 'package:photos/core/constants.dart';
 import 'package:photos/core/errors.dart';
 import "package:photos/models/ffmpeg/ffprobe_props.dart";
@@ -24,14 +27,17 @@ import "package:photos/module/metadata/exif.dart";
 import 'package:photos/module/metadata/location.dart';
 import "package:photos/module/metadata/video.dart";
 import 'package:photos/module/upload/model/media_upload_data.dart';
+import "package:photos/module/upload/upload_artifact.dart";
 import "package:photos/module/upload/video_dimensions.dart";
 import "package:photos/services/sync/origin_fetch_tracker.dart";
 import "package:photos/src/rust/api/motion_photo_api.dart";
 import "package:photos/utils/apple_photos_errors.dart";
 import "package:photos/utils/device_storage_error.dart";
 import "package:photos/utils/image_util.dart";
+import "package:uuid/uuid.dart";
 
 final _logger = Logger("UploadData");
+var _reportedOriginStageFailure = false;
 
 Future<MediaUploadData> getUploadDataFromEnteFile(EnteFile file) async {
   if (file.isSharedMediaToAppSandbox) {
@@ -64,7 +70,7 @@ Future<String> getFileContentIdentity(EnteFile file) async {
     }
     return sourceHash;
   } finally {
-    if (Platform.isIOS) {
+    if (Platform.isIOS || isStagedOriginArtifactPath(sourceFile.path)) {
       await deleteFileSystemEntityIfPresent(sourceFile);
     }
   }
@@ -153,7 +159,7 @@ Future<MediaUploadData> _getMediaUploadDataFromAssetFile(EnteFile file) async {
       ),
     );
   } catch (_) {
-    if (Platform.isIOS) {
+    if (Platform.isIOS || isStagedOriginArtifactPath(sourceFile!.path)) {
       await deleteFileSystemEntityIfPresent(sourceFile!);
     }
     rethrow;
@@ -218,7 +224,71 @@ Future<File> _getOriginFile(AssetEntity asset, EnteFile file) async {
       InvalidReason.sourceFileMissing,
     );
   }
-  return sourceFile;
+  if (!Platform.isAndroid) {
+    return sourceFile;
+  }
+  final localID = (file.localID != null && file.localID!.isNotEmpty)
+      ? file.localID!
+      : asset.id;
+  return stageOriginFileIfUnreadable(
+    sourceFile,
+    localID: localID,
+    generatedID: file.generatedID,
+  );
+}
+
+void _logOriginStageFailure(String localID, Object error, StackTrace stack) {
+  if (!_reportedOriginStageFailure) {
+    _reportedOriginStageFailure = true;
+    _logger.severe(
+      'ContentResolver origin staging failed for localID=$localID',
+      error,
+      stack,
+    );
+  } else {
+    _logger.info(
+      'ContentResolver origin staging failed for localID=$localID: $error',
+    );
+  }
+}
+
+@visibleForTesting
+Future<File> stageOriginFileIfUnreadable(
+  File sourceFile, {
+  required String localID,
+  int? generatedID,
+  String? tempDirectory,
+  LocalMediaClient? localMediaClient,
+}) async {
+  try {
+    final handle = await sourceFile.open(mode: FileMode.read);
+    await handle.close();
+    return sourceFile;
+  } on PathAccessException catch (originalError, originalStack) {
+    if (localID.isEmpty) {
+      rethrow;
+    }
+    final targetDir =
+        tempDirectory ?? Configuration.instance.getTempDirectory();
+    final uniqueID = '${const Uuid().v4()}_${generatedID ?? 'local'}';
+    final stagedPath = join(
+      targetDir,
+      '$uploadTempFilePrefix$uniqueID$uploadStagedOriginSuffix',
+    );
+    final String? stagedFilePath;
+    try {
+      stagedFilePath = await (localMediaClient ?? LocalMediaClient.instance)
+          .stageOriginFile(localID: localID, targetPath: stagedPath);
+    } catch (stageError, stageStack) {
+      _logOriginStageFailure(localID, stageError, stageStack);
+      Error.throwWithStackTrace(originalError, originalStack);
+    }
+    if (stagedFilePath == null) {
+      Error.throwWithStackTrace(originalError, originalStack);
+    }
+    _logger.info('Staged origin file via ContentResolver for localID=$localID');
+    return File(stagedFilePath);
+  }
 }
 
 Future<Uint8List?> _getThumbnailForUpload(
