@@ -347,6 +347,24 @@ Codes are generated on your device, so Ente Auth keeps working on a signed-in de
 
 Due to E2EE, the server doesn't know anything about your codes. Everything is encrypted, including the tags, type, account, issuer, notes, pinned or trash status, etc.
 
+If you use website icons, the addresses of the websites you pick an icon for are sent to Ente's icon server. Learn more about [what is shared when you use website icons](#website-icons-privacy).
+
+### What does Ente Auth share when I use website icons? {#website-icons-privacy}
+
+Only the addresses of the websites you pick an icon for, for example `example.com`. [Website icons](/auth/features/#website-icons) are off by default, and nothing is sent for a code until you pick a website icon for it. Your other codes are not involved, and your codes, secrets and account details are never sent.
+
+When you fetch a website's icon, Ente's icon server at `icons.ente.com` learns that someone at your IP address asked for that website. This is information that is otherwise end-to-end encrypted. If you would rather not reveal it for a particular service, pick a built-in icon for that code instead.
+
+- Ente's icon server runs on Cloudflare. As with any request, the server and Cloudflare can see your IP address. Ente's icon server does not log requests or link them to your account.
+- To find the icon, the server asks Google's favicon service first. If Google has none, it asks the website itself. They see the website address and a request from Cloudflare, not your device, IP address or account.
+- Icons are saved encrypted on your device, so the address is not sent every time you open the app. The app sends it again about once a week to refresh the icon. Each other device where the setting is on does the same.
+- Turning the setting off, or logging out, deletes the saved icons.
+- If you self-host Ente, the app still uses `icons.ente.com` for website icons.
+
+The icon server's code is [open source](https://github.com/ente/ente/tree/main/infra/workers/icons).
+
+To stop sharing website addresses, turn off `Settings > General > Use website icons`. Codes that used a website icon go back to the built-in or default icon. Your choices are kept, so turning the setting on again brings the icons back.
+
 ### Why did only some of my codes import? {#partial-import}
 
 An import may skip entries it cannot read. Check that you selected the [correct import option for the exported file](/auth/migration/import#choose-import-format), then compare the imported entries with your original authenticator and [verify the codes](/auth/migration/import#verify-import).
