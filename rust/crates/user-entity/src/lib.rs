@@ -43,8 +43,6 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum EntityType {
     #[serde(rename = "location")]
     Location,
-    #[serde(rename = "person")]
-    Person,
     #[serde(rename = "cgroup")]
     CGroup,
     #[serde(rename = "smart_album")]
@@ -60,10 +58,9 @@ pub enum EntityType {
 }
 
 impl EntityType {
-    pub const fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Location => "location",
-            Self::Person => "person",
             Self::CGroup => "cgroup",
             Self::SmartAlbum => "smart_album",
             Self::Memory => "memory",
@@ -73,8 +70,9 @@ impl EntityType {
         }
     }
 
-    pub const fn is_gzipped(self) -> bool {
-        !matches!(self, Self::Location | Self::Person)
+    #[cfg(feature = "gzip")]
+    const fn is_gzipped(self) -> bool {
+        !matches!(self, Self::Location)
     }
 }
 
@@ -90,7 +88,132 @@ pub struct ResolvedKey {
     pub wrapped: WrappedKey,
 }
 
-pub fn wrap_key(key: &Key, master_key: &Key) -> WrappedKey {
+pub async fn get_or_create_key(
+    session: &Session,
+    entity_type: EntityType,
+    cached: Option<&WrappedKey>,
+) -> Result<ResolvedKey> {
+    if let Some(wrapped) = cached {
+        let key = open_key(wrapped, &session.master_key)?;
+        return Ok(ResolvedKey {
+            key,
+            wrapped: wrapped.clone(),
+        });
+    }
+    let candidate = wrap_key(&Key::generate(), &session.master_key);
+    let wrapped = ensure_key(session, entity_type, &candidate).await?;
+    let key = open_key(&wrapped, &session.master_key)?;
+    Ok(ResolvedKey { key, wrapped })
+}
+
+pub async fn delete(session: &Session, id: &str) -> Result<()> {
+    session
+        .api
+        .delete("/user-entity/entity")
+        .query(&[("id", id)])
+        .send()
+        .await?
+        .error_for_code()
+        .await?;
+    Ok(())
+}
+
+#[cfg(feature = "gzip")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entity {
+    pub id: String,
+    pub user_id: i64,
+    pub updated_at: i64,
+    pub data: String,
+}
+
+#[cfg(feature = "gzip")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffPage {
+    pub updated: Vec<Entity>,
+    pub deleted: Vec<String>,
+    pub cursor: i64,
+    pub has_more: bool,
+    pub wrapped_key: Option<WrappedKey>,
+}
+
+#[cfg(feature = "gzip")]
+pub struct SavedEntity {
+    pub entity: Entity,
+    pub wrapped_key: Option<WrappedKey>,
+}
+
+#[cfg(feature = "gzip")]
+pub async fn diff(
+    session: &Session,
+    entity_type: EntityType,
+    since: i64,
+    limit: u16,
+    cached_key: Option<&WrappedKey>,
+) -> Result<DiffPage> {
+    let raw = raw_diff(session, entity_type, since, limit).await?;
+    let (key, wrapped_key) = if raw.entities.iter().any(|entity| !entity.is_deleted) {
+        if let Some(cached) = cached_key {
+            (Some(open_key(cached, &session.master_key)?), None)
+        } else {
+            let wrapped = fetch_key(session, entity_type)
+                .await?
+                .ok_or(Error::MissingKey)?;
+            let key = open_key(&wrapped, &session.master_key)?;
+            (Some(key), Some(wrapped))
+        }
+    } else {
+        (None, None)
+    };
+    decrypt_page(entity_type, raw, key.as_ref(), wrapped_key)
+}
+
+#[cfg(feature = "gzip")]
+pub async fn create(
+    session: &Session,
+    entity_type: EntityType,
+    id: Option<&str>,
+    plaintext: &str,
+    cached_key: Option<&WrappedKey>,
+) -> Result<SavedEntity> {
+    let (key, wrapped_key) = resolve_write_key(session, entity_type, cached_key).await?;
+    let sealed = seal_payload(entity_type, plaintext, &key)?;
+    let raw = raw_create(session, entity_type, id, &sealed).await?;
+    Ok(SavedEntity {
+        entity: Entity {
+            id: raw.id,
+            user_id: raw.user_id,
+            updated_at: raw.updated_at,
+            data: plaintext.to_owned(),
+        },
+        wrapped_key,
+    })
+}
+
+#[cfg(feature = "gzip")]
+pub async fn update(
+    session: &Session,
+    entity_type: EntityType,
+    id: &str,
+    plaintext: &str,
+    expected_updated_at: Option<i64>,
+    cached_key: Option<&WrappedKey>,
+) -> Result<SavedEntity> {
+    let (key, wrapped_key) = resolve_write_key(session, entity_type, cached_key).await?;
+    let sealed = seal_payload(entity_type, plaintext, &key)?;
+    let raw = raw_update(session, entity_type, id, &sealed, expected_updated_at).await?;
+    Ok(SavedEntity {
+        entity: Entity {
+            id: raw.id,
+            user_id: raw.user_id,
+            updated_at: raw.updated_at,
+            data: plaintext.to_owned(),
+        },
+        wrapped_key,
+    })
+}
+
+fn wrap_key(key: &Key, master_key: &Key) -> WrappedKey {
     let encrypted = secretbox::encrypt(key.as_bytes(), master_key);
     WrappedKey {
         encrypted_key: b64::encode(&encrypted.encrypted_data),
@@ -98,7 +221,7 @@ pub fn wrap_key(key: &Key, master_key: &Key) -> WrappedKey {
     }
 }
 
-pub fn open_key(wrapped: &WrappedKey, master_key: &Key) -> Result<Key> {
+fn open_key(wrapped: &WrappedKey, master_key: &Key) -> Result<Key> {
     let encrypted_key = b64::decode(&wrapped.encrypted_key)?;
     let header = b64::decode(&wrapped.header)?;
     let plaintext = SecretVec::new(secretbox::decrypt(
@@ -117,7 +240,8 @@ struct EntityKeyRequest<'a> {
     header: &'a str,
 }
 
-pub async fn fetch_key(session: &Session, entity_type: EntityType) -> Result<Option<WrappedKey>> {
+#[cfg(feature = "gzip")]
+async fn fetch_key(session: &Session, entity_type: EntityType) -> Result<Option<WrappedKey>> {
     http::retry(|| async {
         let response = session
             .api
@@ -134,116 +258,81 @@ pub async fn fetch_key(session: &Session, entity_type: EntityType) -> Result<Opt
     .map_err(Into::into)
 }
 
-pub async fn create_key(
-    session: &Session,
-    entity_type: EntityType,
-    wrapped: &WrappedKey,
-) -> Result<()> {
-    let response = session
-        .api
-        .post("/user-entity/key")
-        .json(&EntityKeyRequest {
-            r#type: entity_type,
-            encrypted_key: &wrapped.encrypted_key,
-            header: &wrapped.header,
-        })
-        .send()
-        .await?;
-    if response.status() == 409 {
-        return Err(Error::Conflict);
-    }
-    response.error_for_code().await?;
-    Ok(())
-}
-
-pub async fn ensure_key(
+async fn ensure_key(
     session: &Session,
     entity_type: EntityType,
     wrapped: &WrappedKey,
 ) -> Result<WrappedKey> {
-    let response = session
-        .api
-        .post("/user-entity/key/ensure")
-        .json(&EntityKeyRequest {
-            r#type: entity_type,
-            encrypted_key: &wrapped.encrypted_key,
-            header: &wrapped.header,
-        })
-        .send()
-        .await?;
-    Ok(response.error_for_code().await?.json().await?)
+    let request = EntityKeyRequest {
+        r#type: entity_type,
+        encrypted_key: &wrapped.encrypted_key,
+        header: &wrapped.header,
+    };
+    http::retry(|| async {
+        session
+            .api
+            .post("/user-entity/key/ensure")
+            .json(&request)
+            .send()
+            .await?
+            .error_for_code()
+            .await?
+            .json()
+            .await
+    })
+    .await
+    .map_err(Into::into)
 }
 
-pub async fn get_or_create_key(
+#[cfg(feature = "gzip")]
+async fn resolve_write_key(
     session: &Session,
     entity_type: EntityType,
-    cached: Option<&WrappedKey>,
-) -> Result<ResolvedKey> {
-    if let Some(wrapped) = cached {
-        let key = open_key(wrapped, &session.master_key)?;
-        return Ok(ResolvedKey {
-            key,
-            wrapped: wrapped.clone(),
-        });
-    }
-    if let Some(wrapped) = fetch_key(session, entity_type).await? {
-        let key = open_key(&wrapped, &session.master_key)?;
-        return Ok(ResolvedKey { key, wrapped });
-    }
-    let key = Key::generate();
-    let wrapped = wrap_key(&key, &session.master_key);
-    match create_key(session, entity_type, &wrapped).await {
-        Ok(()) => Ok(ResolvedKey { key, wrapped }),
-        Err(Error::Conflict) => {
-            let remote = fetch_key(session, entity_type)
-                .await?
-                .ok_or(Error::Conflict)?;
-            let key = open_key(&remote, &session.master_key)?;
-            Ok(ResolvedKey {
-                key,
-                wrapped: remote,
-            })
-        }
-        Err(error) => Err(error),
+    cached_key: Option<&WrappedKey>,
+) -> Result<(Key, Option<WrappedKey>)> {
+    if let Some(cached) = cached_key {
+        Ok((open_key(cached, &session.master_key)?, None))
+    } else {
+        let resolved = get_or_create_key(session, entity_type, None).await?;
+        Ok((resolved.key, Some(resolved.wrapped)))
     }
 }
 
+#[cfg(any(feature = "gzip", test))]
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RawEntity {
-    pub id: String,
+struct RawEntity {
+    id: String,
     #[serde(default, rename = "userID")]
-    pub user_id: i64,
-    #[serde(default, rename = "type")]
-    pub entity_type: Option<EntityType>,
-    pub encrypted_data: Option<String>,
-    pub header: Option<String>,
-    pub is_deleted: bool,
-    #[serde(default)]
-    pub created_at: i64,
-    pub updated_at: i64,
+    user_id: i64,
+    encrypted_data: Option<String>,
+    header: Option<String>,
+    is_deleted: bool,
+    updated_at: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiffPage {
-    pub entities: Vec<RawEntity>,
-    pub cursor: i64,
-    pub has_more: bool,
+#[cfg(any(feature = "gzip", test))]
+struct RawDiffPage {
+    entities: Vec<RawEntity>,
+    cursor: i64,
+    has_more: bool,
 }
 
-pub fn page(entities: Vec<RawEntity>, since: i64, limit: u16) -> Result<DiffPage> {
+#[cfg(any(feature = "gzip", test))]
+fn page(entities: Vec<RawEntity>, since: i64, limit: u16) -> Result<RawDiffPage> {
     if entities.iter().any(|entity| entity.updated_at <= since) {
         return Err(Error::InvalidDiff("entity is not newer than the cursor"));
     }
     let has_more = entities.len() >= usize::from(limit);
     let cursor = next_cursor(&entities, since, has_more)?;
-    Ok(DiffPage {
+    Ok(RawDiffPage {
         entities,
         cursor,
         has_more,
     })
 }
 
+#[cfg(any(feature = "gzip", test))]
 fn next_cursor(entities: &[RawEntity], since: i64, has_more: bool) -> Result<i64> {
     let Some(newest) = entities.iter().map(|entity| entity.updated_at).max() else {
         return Ok(since);
@@ -257,12 +346,13 @@ fn next_cursor(entities: &[RawEntity], since: i64, has_more: bool) -> Result<i64
     Ok(newest - 1)
 }
 
-pub async fn diff(
+#[cfg(feature = "gzip")]
+async fn raw_diff(
     session: &Session,
     entity_type: EntityType,
     since: i64,
     limit: u16,
-) -> Result<DiffPage> {
+) -> Result<RawDiffPage> {
     #[derive(Deserialize)]
     struct Response {
         diff: Vec<RawEntity>,
@@ -288,13 +378,14 @@ pub async fn diff(
     page(response.diff, since, limit)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SealedPayload {
-    pub encrypted_data: String,
-    pub header: String,
+#[cfg(feature = "gzip")]
+struct SealedPayload {
+    encrypted_data: String,
+    header: String,
 }
 
-pub fn seal_bytes(plaintext: &[u8], key: &Key) -> Result<SealedPayload> {
+#[cfg(feature = "gzip")]
+fn seal_bytes(plaintext: &[u8], key: &Key) -> Result<SealedPayload> {
     let encrypted = blob::encrypt(plaintext, key)?;
     Ok(SealedPayload {
         encrypted_data: b64::encode(&encrypted.encrypted_data),
@@ -302,7 +393,8 @@ pub fn seal_bytes(plaintext: &[u8], key: &Key) -> Result<SealedPayload> {
     })
 }
 
-pub fn open_bytes(encrypted_data: &str, header: &str, key: &Key) -> Result<Vec<u8>> {
+#[cfg(feature = "gzip")]
+fn open_bytes(encrypted_data: &str, header: &str, key: &Key) -> Result<Vec<u8>> {
     Ok(blob::decrypt(
         &b64::decode(encrypted_data)?,
         &Header::try_from_slice(&b64::decode(header)?)?,
@@ -310,7 +402,8 @@ pub fn open_bytes(encrypted_data: &str, header: &str, key: &Key) -> Result<Vec<u
     )?)
 }
 
-pub async fn create(
+#[cfg(feature = "gzip")]
+async fn raw_create(
     session: &Session,
     entity_type: EntityType,
     id: Option<&str>,
@@ -342,7 +435,8 @@ pub async fn create(
     Ok(response.error_for_code().await?.json().await?)
 }
 
-pub async fn update(
+#[cfg(feature = "gzip")]
+async fn raw_update(
     session: &Session,
     entity_type: EntityType,
     id: &str,
@@ -377,20 +471,8 @@ pub async fn update(
     Ok(response.error_for_code().await?.json().await?)
 }
 
-pub async fn delete(session: &Session, id: &str) -> Result<()> {
-    session
-        .api
-        .delete("/user-entity/entity")
-        .query(&[("id", id)])
-        .send()
-        .await?
-        .error_for_code()
-        .await?;
-    Ok(())
-}
-
 #[cfg(feature = "gzip")]
-pub fn seal_payload(entity_type: EntityType, plaintext: &str, key: &Key) -> Result<SealedPayload> {
+fn seal_payload(entity_type: EntityType, plaintext: &str, key: &Key) -> Result<SealedPayload> {
     if !entity_type.is_gzipped() {
         return seal_bytes(plaintext.as_bytes(), key);
     }
@@ -405,7 +487,7 @@ pub fn seal_payload(entity_type: EntityType, plaintext: &str, key: &Key) -> Resu
 }
 
 #[cfg(feature = "gzip")]
-pub fn open_payload(
+fn open_payload(
     entity_type: EntityType,
     encrypted_data: &str,
     header: &str,
@@ -425,56 +507,12 @@ pub fn open_payload(
 }
 
 #[cfg(feature = "gzip")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Entity {
-    pub id: String,
-    pub user_id: i64,
-    pub updated_at: i64,
-    pub data: String,
-}
-
-#[cfg(feature = "gzip")]
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DecryptedDiffPage {
-    pub updated: Vec<Entity>,
-    pub deleted: Vec<String>,
-    pub cursor: i64,
-    pub has_more: bool,
-    pub wrapped_key: Option<WrappedKey>,
-}
-
-#[cfg(feature = "gzip")]
-pub async fn diff_decrypted(
-    session: &Session,
-    entity_type: EntityType,
-    since: i64,
-    limit: u16,
-    cached_key: Option<&WrappedKey>,
-) -> Result<DecryptedDiffPage> {
-    let diff = diff(session, entity_type, since, limit).await?;
-    let (key, wrapped_key) = if diff.entities.iter().any(|entity| !entity.is_deleted) {
-        if let Some(cached) = cached_key {
-            (Some(open_key(cached, &session.master_key)?), None)
-        } else {
-            let wrapped = fetch_key(session, entity_type)
-                .await?
-                .ok_or(Error::MissingKey)?;
-            let key = open_key(&wrapped, &session.master_key)?;
-            (Some(key), Some(wrapped))
-        }
-    } else {
-        (None, None)
-    };
-    decrypt_page(entity_type, diff, key.as_ref(), wrapped_key)
-}
-
-#[cfg(feature = "gzip")]
 fn decrypt_page(
     entity_type: EntityType,
-    diff: DiffPage,
+    diff: RawDiffPage,
     key: Option<&Key>,
     wrapped_key: Option<WrappedKey>,
-) -> Result<DecryptedDiffPage> {
+) -> Result<DiffPage> {
     let mut updated = Vec::new();
     let mut deleted = Vec::new();
     for entity in diff.entities {
@@ -495,49 +533,11 @@ fn decrypt_page(
             });
         }
     }
-    Ok(DecryptedDiffPage {
+    Ok(DiffPage {
         updated,
         deleted,
         cursor: diff.cursor,
         has_more: diff.has_more,
-        wrapped_key,
-    })
-}
-
-#[cfg(feature = "gzip")]
-pub struct SavedEntity {
-    pub entity: Entity,
-    pub wrapped_key: Option<WrappedKey>,
-}
-
-#[cfg(feature = "gzip")]
-pub async fn save(
-    session: &Session,
-    entity_type: EntityType,
-    id: Option<&str>,
-    create_with_id: bool,
-    plaintext: &str,
-    expected_updated_at: Option<i64>,
-    cached_key: Option<&WrappedKey>,
-) -> Result<SavedEntity> {
-    let (key, wrapped_key) = if let Some(cached) = cached_key {
-        (open_key(cached, &session.master_key)?, None)
-    } else {
-        let resolved = get_or_create_key(session, entity_type, None).await?;
-        (resolved.key, Some(resolved.wrapped))
-    };
-    let sealed = seal_payload(entity_type, plaintext, &key)?;
-    let raw = match (id, create_with_id) {
-        (Some(id), false) => update(session, entity_type, id, &sealed, expected_updated_at).await?,
-        (id, _) => create(session, entity_type, id, &sealed).await?,
-    };
-    Ok(SavedEntity {
-        entity: Entity {
-            id: raw.id,
-            user_id: raw.user_id,
-            updated_at: raw.updated_at,
-            data: plaintext.to_owned(),
-        },
         wrapped_key,
     })
 }
@@ -573,11 +573,9 @@ mod tests {
         RawEntity {
             id: id.to_owned(),
             user_id: 7,
-            entity_type: Some(EntityType::CGroup),
             encrypted_data: None,
             header: None,
             is_deleted: true,
-            created_at: updated_at,
             updated_at,
         }
     }
@@ -590,16 +588,6 @@ mod tests {
         let opened = open_key(&wrapped, &master).unwrap();
         assert_eq!(opened.as_bytes(), entity_key.as_bytes());
         assert!(open_key(&wrapped, &Key::generate()).is_err());
-    }
-
-    #[test]
-    fn seals_and_opens_raw_bytes() {
-        let key = Key::generate();
-        let sealed = seal_bytes(b"hello", &key).unwrap();
-        assert_eq!(
-            open_bytes(&sealed.encrypted_data, &sealed.header, &key).unwrap(),
-            b"hello"
-        );
     }
 
     #[test]
@@ -644,7 +632,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_entity_defaults_omitted_fields() {
+    fn raw_entity_defaults_omitted_user_id() {
         let entity: RawEntity = serde_json::from_value(json!({
             "id": "p1",
             "encryptedData": "abc",
@@ -654,57 +642,18 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(entity.user_id, 0);
-        assert_eq!(entity.entity_type, None);
-        assert_eq!(entity.created_at, 0);
     }
 
     #[tokio::test]
-    async fn update_maps_409_to_conflict() {
-        let mut server = Server::new_async().await;
-        let mock = server
-            .mock("PUT", "/user-entity/entity")
-            .with_status(409)
-            .expect(1)
-            .create_async()
-            .await;
-        let session = test_session(server.url(), Key::generate());
-        let sealed = seal_bytes(b"{}", &Key::generate()).unwrap();
-        let err = update(
-            &session,
-            EntityType::LibraryShare,
-            "ls_7_8",
-            &sealed,
-            Some(10),
-        )
-        .await
-        .unwrap_err();
-        assert!(matches!(err, Error::Conflict));
-        mock.assert_async().await;
-    }
-
-    #[tokio::test]
-    async fn get_or_create_key_refetches_after_409() {
+    async fn get_or_create_key_ensures_and_returns_existing_key() {
         let mut server = Server::new_async().await;
         let master = Key::generate();
         let existing_key = Key::generate();
         let existing_wrapped = wrap_key(&existing_key, &master);
 
-        let first_get = server
-            .mock("GET", "/user-entity/key")
-            .match_query(Matcher::UrlEncoded("type".into(), "contact".into()))
-            .with_status(404)
-            .expect(1)
-            .create_async()
-            .await;
-        let create_mock = server
-            .mock("POST", "/user-entity/key")
-            .with_status(409)
-            .expect(1)
-            .create_async()
-            .await;
-        let second_get = server
-            .mock("GET", "/user-entity/key")
-            .match_query(Matcher::UrlEncoded("type".into(), "contact".into()))
+        let ensure_mock = server
+            .mock("POST", "/user-entity/key/ensure")
+            .match_body(Matcher::PartialJson(json!({ "type": "contact" })))
             .with_status(200)
             .with_body(
                 json!({
@@ -727,9 +676,35 @@ mod tests {
         assert_eq!(resolved.key.as_bytes(), existing_key.as_bytes());
         assert_eq!(resolved.wrapped, existing_wrapped);
 
-        first_get.assert_async().await;
-        create_mock.assert_async().await;
-        second_get.assert_async().await;
+        ensure_mock.assert_async().await;
+    }
+
+    #[cfg(feature = "gzip")]
+    #[tokio::test]
+    async fn update_maps_409_to_conflict() {
+        let mut server = Server::new_async().await;
+        let mock = server
+            .mock("PUT", "/user-entity/entity")
+            .with_status(409)
+            .expect(1)
+            .create_async()
+            .await;
+        let master = Key::generate();
+        let cached = wrap_key(&Key::generate(), &master);
+        let session = test_session(server.url(), master);
+        let err = update(
+            &session,
+            EntityType::LibraryShare,
+            "ls_7_8",
+            "{}",
+            Some(10),
+            Some(&cached),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(err, Error::Conflict));
+        mock.assert_async().await;
     }
 
     #[cfg(feature = "gzip")]
@@ -738,7 +713,6 @@ mod tests {
         let key = Key::generate();
         for entity_type in [
             EntityType::Location,
-            EntityType::Person,
             EntityType::CGroup,
             EntityType::LibraryShare,
         ] {
@@ -762,7 +736,7 @@ mod tests {
 
     #[cfg(feature = "gzip")]
     #[tokio::test]
-    async fn diff_decrypted_skips_key_for_deletions_and_reports_missing_key() {
+    async fn diff_skips_key_for_deletions_and_reports_missing_key() {
         let mut server = Server::new_async().await;
         let session = test_session(server.url(), Key::generate());
 
@@ -784,7 +758,7 @@ mod tests {
             .create_async()
             .await;
 
-        let page = diff_decrypted(&session, EntityType::CGroup, 0, 500, None)
+        let page = diff(&session, EntityType::CGroup, 0, 500, None)
             .await
             .unwrap();
         assert_eq!(page.deleted, ["p1"]);
@@ -818,7 +792,7 @@ mod tests {
             .create_async()
             .await;
 
-        let err = diff_decrypted(&session, EntityType::CGroup, 5, 500, None)
+        let err = diff(&session, EntityType::CGroup, 5, 500, None)
             .await
             .unwrap_err();
         assert!(matches!(err, Error::MissingKey));
@@ -830,22 +804,20 @@ mod tests {
     #[test]
     fn decrypt_page_rejects_live_entity_without_encrypted_data() {
         let key = Key::generate();
-        let diff = DiffPage {
+        let raw = RawDiffPage {
             entities: vec![RawEntity {
                 id: "p1".to_owned(),
                 user_id: 7,
-                entity_type: Some(EntityType::CGroup),
                 encrypted_data: None,
                 header: Some("def".to_owned()),
                 is_deleted: false,
-                created_at: 5,
                 updated_at: 5,
             }],
             cursor: 5,
             has_more: false,
         };
         assert!(matches!(
-            decrypt_page(EntityType::CGroup, diff, Some(&key), None),
+            decrypt_page(EntityType::CGroup, raw, Some(&key), None),
             Err(Error::InvalidDiff(_))
         ));
     }

@@ -71,14 +71,13 @@ void main() {
           expect(jsonDecode(savedLoc.data), {'aPlace': 'Home'});
           expect(prefs.getString('entity_key_location'), isNotNull);
           expect(prefs.getString('entity_key_header_location'), isNotNull);
-          expect(backend.keyCreates, 1);
+          expect(backend.keyEnsures, 1);
 
-          // Second write reuses cached key without hitting /user-entity/key again.
+          // Second write reuses cached key without hitting /user-entity/key/ensure again.
           await service.addOrUpdate(EntityType.location, {
             'aPlace': 'Work',
           }, id: savedLoc.id);
-          expect(backend.keyCreates, 1);
-          expect(backend.keyGets, 1);
+          expect(backend.keyEnsures, 1);
 
           await service.syncEntity(EntityType.location);
           final localLoc = await service.getEntity(
@@ -191,7 +190,7 @@ class _FakeUserEntityServer {
   int _nextClock = 1;
   int _nextId = 1;
   int keyGets = 0;
-  int keyCreates = 0;
+  int keyEnsures = 0;
   int conflicts = 0;
 
   Future<void> handle(HttpRequest request) async {
@@ -206,22 +205,21 @@ class _FakeUserEntityServer {
       } else {
         _writeJson(request.response, key);
       }
-    } else if (path == '/user-entity/key' && method == 'POST') {
-      keyCreates++;
+    } else if (path == '/user-entity/key/ensure' && method == 'POST') {
+      keyEnsures++;
       final body = await _readJson(request);
       final type = body['type'] as String;
-      if (_keys.containsKey(type)) {
-        request.response.statusCode = HttpStatus.conflict;
-      } else {
-        _keys[type] = {
+      final key = _keys.putIfAbsent(
+        type,
+        () => {
           'userID': 1,
           'type': type,
           'encryptedKey': body['encryptedKey'],
           'header': body['header'],
           'createdAt': _nextClock++,
-        };
-        request.response.statusCode = HttpStatus.ok;
-      }
+        },
+      );
+      _writeJson(request.response, key);
     } else if (path == '/user-entity/entity' && method == 'POST') {
       final body = await _readJson(request);
       final id = (body['id'] as String?) ?? 'e_${_nextId++}';

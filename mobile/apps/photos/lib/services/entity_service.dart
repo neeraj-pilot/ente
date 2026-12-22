@@ -38,33 +38,26 @@ class EntityService {
     return "entity_last_sync_time_" + type.name;
   }
 
-  rust.WrappedUserEntityKey? _cachedKey(EntityType type) {
+  rust.WrappedKey? _cachedKey(EntityType type) {
     final encryptedKey = _prefs.getString(_getEntityKeyPrefix(type));
     final header = _prefs.getString(_getEntityHeaderPrefix(type));
     if (encryptedKey == null || header == null) {
       return null;
     }
-    return rust.WrappedUserEntityKey(
-      encryptedKey: encryptedKey,
-      header: header,
-    );
+    return rust.WrappedKey(encryptedKey: encryptedKey, header: header);
   }
 
-  Future<void> _cacheKey(
-    EntityType type,
-    rust.WrappedUserEntityKey wrapped,
-  ) async {
+  Future<void> _cacheKey(EntityType type, rust.WrappedKey wrapped) async {
     await _prefs.setString(_getEntityKeyPrefix(type), wrapped.encryptedKey);
     await _prefs.setString(_getEntityHeaderPrefix(type), wrapped.header);
   }
 
-  rust.UserEntityType _rustType(EntityType type) => switch (type) {
-    EntityType.location => rust.UserEntityType.location,
-    EntityType.person => rust.UserEntityType.person,
-    EntityType.cgroup => rust.UserEntityType.cGroup,
-    EntityType.smartAlbum => rust.UserEntityType.smartAlbum,
-    EntityType.memory => rust.UserEntityType.memory,
-    EntityType.libraryShare => rust.UserEntityType.libraryShare,
+  rust.EntityType _rustType(EntityType type) => switch (type) {
+    EntityType.location => rust.EntityType.location,
+    EntityType.cgroup => rust.EntityType.cGroup,
+    EntityType.smartAlbum => rust.EntityType.smartAlbum,
+    EntityType.memory => rust.EntityType.memory,
+    EntityType.libraryShare => rust.EntityType.libraryShare,
     EntityType.unknown => throw ArgumentError('Unsupported entity type: $type'),
   };
 
@@ -94,15 +87,23 @@ class EntityService {
     debugPrint(
       " ${id == null ? 'Adding' : 'Updating'} entity of type: " + type.name,
     );
-    final saved = await rust.save(
-      session: _session(),
-      entityType: _rustType(type),
-      id: id,
-      createWithId: addWithCustomID,
-      plaintext: plainText,
-      expectedUpdatedAt: expectedUpdatedAt,
-      cachedKey: _cachedKey(type),
-    );
+    final cachedKey = _cachedKey(type);
+    final saved = id == null || addWithCustomID
+        ? await rust.create(
+            session: _session(),
+            entityType: _rustType(type),
+            id: id,
+            plaintext: plainText,
+            cachedKey: cachedKey,
+          )
+        : await rust.update(
+            session: _session(),
+            entityType: _rustType(type),
+            id: id,
+            plaintext: plainText,
+            expectedUpdatedAt: expectedUpdatedAt,
+            cachedKey: cachedKey,
+          );
     if (saved.wrappedKey case final wrapped?) {
       await _cacheKey(type, wrapped);
     }
@@ -140,51 +141,50 @@ class EntityService {
     return _prefs.getInt(_getEntityLastSyncTimePrefix(type)) ?? 0;
   }
 
-  Future<int> _remoteToLocalSync(
-    EntityType type, {
-    int prevFetchCount = 0,
-  }) async {
-    final int lastSyncTime =
-        _prefs.getInt(_getEntityLastSyncTimePrefix(type)) ?? 0;
-    final page = await rust.diff(
-      session: _session(),
-      entityType: _rustType(type),
-      since: lastSyncTime,
-      limit: fetchLimit,
-      cachedKey: _cachedKey(type),
-    );
-    if (page.updated.isEmpty && page.deleted.isEmpty) {
-      return prevFetchCount;
-    }
-    if (page.wrappedKey case final wrapped?) {
-      await _cacheKey(type, wrapped);
-    }
-    final total = page.updated.length + page.deleted.length;
-    _logger.info("$total entries of type $type fetched");
-    if (page.deleted.isNotEmpty) {
-      _logger.info("${page.deleted.length} entries of type $type deleted");
-      await _db.deleteEntities(page.deleted);
-    }
-    if (page.updated.isNotEmpty) {
-      final entities = [
-        for (final e in page.updated)
-          LocalEntityData(
-            id: e.id,
-            type: type,
-            data: e.data,
-            ownerID: e.userId,
-            updatedAt: e.updatedAt,
-          ),
-      ];
-      await _db.upsertEntities(entities);
-    }
-    await _prefs.setInt(_getEntityLastSyncTimePrefix(type), page.cursor);
-    final fetched = prevFetchCount + page.updated.length;
-    if (page.hasMore) {
+  Future<int> _remoteToLocalSync(EntityType type) async {
+    var fetched = 0;
+    while (true) {
+      final int lastSyncTime =
+          _prefs.getInt(_getEntityLastSyncTimePrefix(type)) ?? 0;
+      final page = await rust.diff(
+        session: _session(),
+        entityType: _rustType(type),
+        since: lastSyncTime,
+        limit: fetchLimit,
+        cachedKey: _cachedKey(type),
+      );
+      if (page.updated.isEmpty && page.deleted.isEmpty) {
+        return fetched;
+      }
+      if (page.wrappedKey case final wrapped?) {
+        await _cacheKey(type, wrapped);
+      }
+      final total = page.updated.length + page.deleted.length;
+      _logger.info("$total entries of type $type fetched");
+      if (page.deleted.isNotEmpty) {
+        _logger.info("${page.deleted.length} entries of type $type deleted");
+        await _db.deleteEntities(page.deleted);
+      }
+      if (page.updated.isNotEmpty) {
+        final entities = [
+          for (final e in page.updated)
+            LocalEntityData(
+              id: e.id,
+              type: type,
+              data: e.data,
+              ownerID: e.userId,
+              updatedAt: e.updatedAt,
+            ),
+        ];
+        await _db.upsertEntities(entities);
+      }
+      await _prefs.setInt(_getEntityLastSyncTimePrefix(type), page.cursor);
+      fetched += page.updated.length;
+      if (!page.hasMore) {
+        return fetched;
+      }
       _logger.info("Diff limit reached, pulling again");
-      return await _remoteToLocalSync(type, prevFetchCount: fetched);
     }
-    return fetched;
   }
 
   Future<Uint8List> getOrCreateEntityKey(EntityType type) async {

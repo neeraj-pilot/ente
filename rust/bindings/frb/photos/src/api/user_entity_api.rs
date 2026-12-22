@@ -1,7 +1,5 @@
 use ente_frb_lib::session::Session;
-use ente_user_entity::{
-    DecryptedDiffPage, Entity, EntityType, Error, ResolvedKey, SavedEntity, WrappedKey,
-};
+pub use ente_user_entity::{DiffPage, Entity, EntityType, SavedEntity, WrappedKey};
 use flutter_rust_bridge::frb;
 
 #[frb(non_opaque)]
@@ -10,10 +8,10 @@ pub enum UserEntityError {
     Other { message: String },
 }
 
-impl From<Error> for UserEntityError {
-    fn from(error: Error) -> Self {
+impl From<ente_user_entity::Error> for UserEntityError {
+    fn from(error: ente_user_entity::Error) -> Self {
         match error {
-            Error::Conflict => Self::Conflict,
+            ente_user_entity::Error::Conflict => Self::Conflict,
             other => Self::Other {
                 message: ente_core::error::chain(&other),
             },
@@ -21,9 +19,9 @@ impl From<Error> for UserEntityError {
     }
 }
 
-pub enum UserEntityType {
+#[frb(mirror(EntityType))]
+pub enum _EntityType {
     Location,
-    Person,
     CGroup,
     SmartAlbum,
     Memory,
@@ -32,164 +30,104 @@ pub enum UserEntityType {
     LibraryShare,
 }
 
-impl From<UserEntityType> for EntityType {
-    fn from(value: UserEntityType) -> Self {
-        match value {
-            UserEntityType::Location => Self::Location,
-            UserEntityType::Person => Self::Person,
-            UserEntityType::CGroup => Self::CGroup,
-            UserEntityType::SmartAlbum => Self::SmartAlbum,
-            UserEntityType::Memory => Self::Memory,
-            UserEntityType::Contact => Self::Contact,
-            UserEntityType::Space => Self::Space,
-            UserEntityType::LibraryShare => Self::LibraryShare,
-        }
-    }
-}
-
-#[frb(non_opaque)]
-pub struct WrappedUserEntityKey {
+#[frb(mirror(WrappedKey))]
+pub struct _WrappedKey {
     pub encrypted_key: String,
     pub header: String,
 }
 
-impl From<WrappedKey> for WrappedUserEntityKey {
-    fn from(value: WrappedKey) -> Self {
-        Self {
-            encrypted_key: value.encrypted_key,
-            header: value.header,
-        }
-    }
-}
-
-impl From<WrappedUserEntityKey> for WrappedKey {
-    fn from(value: WrappedUserEntityKey) -> Self {
-        Self {
-            encrypted_key: value.encrypted_key,
-            header: value.header,
-        }
-    }
-}
-
 pub struct ResolvedUserEntityKey {
     pub key: Vec<u8>,
-    pub wrapped: WrappedUserEntityKey,
+    pub wrapped: WrappedKey,
 }
 
-impl From<ResolvedKey> for ResolvedUserEntityKey {
-    fn from(value: ResolvedKey) -> Self {
-        Self {
-            key: value.key.as_bytes().to_vec(),
-            wrapped: value.wrapped.into(),
-        }
-    }
-}
-
-pub struct UserEntityRecord {
+#[frb(mirror(Entity))]
+pub struct _Entity {
     pub id: String,
     pub user_id: i64,
     pub updated_at: i64,
     pub data: String,
 }
 
-impl From<Entity> for UserEntityRecord {
-    fn from(value: Entity) -> Self {
-        Self {
-            id: value.id,
-            user_id: value.user_id,
-            updated_at: value.updated_at,
-            data: value.data,
-        }
-    }
-}
-
-pub struct UserEntityDiffPage {
-    pub updated: Vec<UserEntityRecord>,
+#[frb(mirror(DiffPage))]
+pub struct _DiffPage {
+    pub updated: Vec<Entity>,
     pub deleted: Vec<String>,
     pub cursor: i64,
     pub has_more: bool,
-    pub wrapped_key: Option<WrappedUserEntityKey>,
+    pub wrapped_key: Option<WrappedKey>,
 }
 
-impl From<DecryptedDiffPage> for UserEntityDiffPage {
-    fn from(value: DecryptedDiffPage) -> Self {
-        Self {
-            updated: value.updated.into_iter().map(Into::into).collect(),
-            deleted: value.deleted,
-            cursor: value.cursor,
-            has_more: value.has_more,
-            wrapped_key: value.wrapped_key.map(Into::into),
-        }
-    }
-}
-
-pub struct SavedUserEntity {
-    pub entity: UserEntityRecord,
-    pub wrapped_key: Option<WrappedUserEntityKey>,
-}
-
-impl From<SavedEntity> for SavedUserEntity {
-    fn from(value: SavedEntity) -> Self {
-        Self {
-            entity: value.entity.into(),
-            wrapped_key: value.wrapped_key.map(Into::into),
-        }
-    }
+#[frb(mirror(SavedEntity))]
+pub struct _SavedEntity {
+    pub entity: Entity,
+    pub wrapped_key: Option<WrappedKey>,
 }
 
 pub async fn get_or_create_key(
     session: &Session,
-    entity_type: UserEntityType,
-    cached: Option<WrappedUserEntityKey>,
+    entity_type: EntityType,
+    cached: Option<WrappedKey>,
 ) -> Result<ResolvedUserEntityKey, UserEntityError> {
-    let cached = cached.map(Into::into);
-    Ok(
-        ente_user_entity::get_or_create_key(session.as_ref(), entity_type.into(), cached.as_ref())
-            .await?
-            .into(),
-    )
+    let resolved =
+        ente_user_entity::get_or_create_key(session.as_ref(), entity_type, cached.as_ref()).await?;
+    Ok(ResolvedUserEntityKey {
+        key: resolved.key.as_bytes().to_vec(),
+        wrapped: resolved.wrapped,
+    })
 }
 
 pub async fn diff(
     session: &Session,
-    entity_type: UserEntityType,
+    entity_type: EntityType,
     since: i64,
     limit: u16,
-    cached_key: Option<WrappedUserEntityKey>,
-) -> Result<UserEntityDiffPage, UserEntityError> {
-    let cached_key = cached_key.map(Into::into);
-    Ok(ente_user_entity::diff_decrypted(
+    cached_key: Option<WrappedKey>,
+) -> Result<DiffPage, UserEntityError> {
+    Ok(ente_user_entity::diff(
         session.as_ref(),
-        entity_type.into(),
+        entity_type,
         since,
         limit,
         cached_key.as_ref(),
     )
-    .await?
-    .into())
+    .await?)
 }
 
-pub async fn save(
+pub async fn create(
     session: &Session,
-    entity_type: UserEntityType,
+    entity_type: EntityType,
     id: Option<String>,
-    create_with_id: bool,
+    plaintext: String,
+    cached_key: Option<WrappedKey>,
+) -> Result<SavedEntity, UserEntityError> {
+    Ok(ente_user_entity::create(
+        session.as_ref(),
+        entity_type,
+        id.as_deref(),
+        &plaintext,
+        cached_key.as_ref(),
+    )
+    .await?)
+}
+
+pub async fn update(
+    session: &Session,
+    entity_type: EntityType,
+    id: String,
     plaintext: String,
     expected_updated_at: Option<i64>,
-    cached_key: Option<WrappedUserEntityKey>,
-) -> Result<SavedUserEntity, UserEntityError> {
-    let cached_key = cached_key.map(Into::into);
-    Ok(ente_user_entity::save(
+    cached_key: Option<WrappedKey>,
+) -> Result<SavedEntity, UserEntityError> {
+    Ok(ente_user_entity::update(
         session.as_ref(),
-        entity_type.into(),
-        id.as_deref(),
-        create_with_id,
+        entity_type,
+        &id,
         &plaintext,
         expected_updated_at,
         cached_key.as_ref(),
     )
-    .await?
-    .into())
+    .await?)
 }
 
 pub async fn delete(session: &Session, id: String) -> Result<(), UserEntityError> {

@@ -6,7 +6,7 @@ import 'package:photos/models/collection/collection.dart';
 import 'package:photos/models/local_entity_data.dart';
 import 'package:photos/services/entity_service.dart';
 import 'package:photos/services/library_sharing_store.dart';
-import 'package:photos/src/rust/api/user_entity_api.dart';
+import 'package:photos/src/rust/api/user_entity_api.dart' show UserEntityError;
 
 void main() {
   test('merges remote changes after a version conflict', () async {

@@ -207,9 +207,7 @@ pub fn file_people<'a>(
 }
 
 pub async fn diff(session: &Session, since: i64) -> Result<Page> {
-    let page =
-        ente_user_entity::diff_decrypted(session, EntityType::CGroup, since, PAGE_SIZE, None)
-            .await?;
+    let page = ente_user_entity::diff(session, EntityType::CGroup, since, PAGE_SIZE, None).await?;
     Ok(Page {
         updated: page
             .updated

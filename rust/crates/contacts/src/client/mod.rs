@@ -13,35 +13,11 @@ pub use contact::{
 use ente_core::Session;
 use ente_core::b64;
 use ente_core::crypto::{Key, SecretVec, secretbox};
-use ente_user_entity::{EntityType, WrappedKey};
-use serde::{Deserialize, Serialize};
+use ente_user_entity::EntityType;
 
 use crate::Result;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct WrappedRootContactKey {
-    pub encrypted_key: String,
-    pub header: String,
-}
-
-impl From<WrappedKey> for WrappedRootContactKey {
-    fn from(value: WrappedKey) -> Self {
-        Self {
-            encrypted_key: value.encrypted_key,
-            header: value.header,
-        }
-    }
-}
-
-impl From<&WrappedRootContactKey> for WrappedKey {
-    fn from(value: &WrappedRootContactKey) -> Self {
-        Self {
-            encrypted_key: value.encrypted_key.clone(),
-            header: value.header.clone(),
-        }
-    }
-}
+pub type WrappedRootContactKey = ente_user_entity::WrappedKey;
 
 pub struct ContactOutput<T> {
     pub value: T,
@@ -79,11 +55,10 @@ async fn root_contact_key(
     session: &Session,
     cached: Option<&WrappedRootContactKey>,
 ) -> Result<RootContactKey> {
-    let cached = cached.map(WrappedKey::from);
     let resolved =
-        ente_user_entity::get_or_create_key(session, EntityType::Contact, cached.as_ref()).await?;
+        ente_user_entity::get_or_create_key(session, EntityType::Contact, cached).await?;
     Ok(RootContactKey {
         key: resolved.key,
-        wrapped: resolved.wrapped.into(),
+        wrapped: resolved.wrapped,
     })
 }
