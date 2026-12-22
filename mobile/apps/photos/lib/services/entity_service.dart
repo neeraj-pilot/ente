@@ -1,31 +1,28 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math';
 
 import "package:crypto/crypto.dart";
-import "package:ente_crypto/ente_crypto.dart";
+import 'package:ente_frb/session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
-import "package:photos/core/configuration.dart";
 import "package:photos/db/entities_db.dart";
 import "package:photos/db/files_db.dart";
-import "package:photos/gateways/entity/entity_gateway.dart";
-import "package:photos/gateways/entity/models/data.dart";
-import "package:photos/gateways/entity/models/key.dart";
 import "package:photos/gateways/entity/models/type.dart";
 import "package:photos/models/local_entity_data.dart";
-import "package:photos/utils/gzip.dart";
+import "package:photos/services/authenticated_session.dart";
+import "package:photos/src/rust/api/user_entity_api.dart" as rust;
 import 'package:shared_preferences/shared_preferences.dart';
 
 class EntityService {
   static const int fetchLimit = 500;
   final _logger = Logger((EntityService).toString());
   final SharedPreferences _prefs;
-  final EntityGateway _gateway;
-  final _config = Configuration.instance;
-  late final FilesDB _db = FilesDB.instance;
+  final Session Function() _session;
+  final FilesDB _db;
 
-  EntityService(this._prefs, this._gateway) {
+  EntityService(this._prefs, {Session Function()? sessionProvider, FilesDB? db})
+    : _session = sessionProvider ?? authenticatedSession,
+      _db = db ?? FilesDB.instance {
     debugPrint("EntityService constructor");
   }
 
@@ -40,6 +37,36 @@ class EntityService {
   String _getEntityLastSyncTimePrefix(EntityType type) {
     return "entity_last_sync_time_" + type.name;
   }
+
+  rust.WrappedUserEntityKey? _cachedKey(EntityType type) {
+    final encryptedKey = _prefs.getString(_getEntityKeyPrefix(type));
+    final header = _prefs.getString(_getEntityHeaderPrefix(type));
+    if (encryptedKey == null || header == null) {
+      return null;
+    }
+    return rust.WrappedUserEntityKey(
+      encryptedKey: encryptedKey,
+      header: header,
+    );
+  }
+
+  Future<void> _cacheKey(
+    EntityType type,
+    rust.WrappedUserEntityKey wrapped,
+  ) async {
+    await _prefs.setString(_getEntityKeyPrefix(type), wrapped.encryptedKey);
+    await _prefs.setString(_getEntityHeaderPrefix(type), wrapped.header);
+  }
+
+  rust.UserEntityType _rustType(EntityType type) => switch (type) {
+    EntityType.location => rust.UserEntityType.location,
+    EntityType.person => rust.UserEntityType.person,
+    EntityType.cgroup => rust.UserEntityType.cGroup,
+    EntityType.smartAlbum => rust.UserEntityType.smartAlbum,
+    EntityType.memory => rust.UserEntityType.memory,
+    EntityType.libraryShare => rust.UserEntityType.libraryShare,
+    EntityType.unknown => throw ArgumentError('Unsupported entity type: $type'),
+  };
 
   Future<List<LocalEntityData>> getCertainEntities(
     EntityType type,
@@ -64,42 +91,27 @@ class EntityService {
     int? expectedUpdatedAt,
   }) async {
     final String plainText = jsonEncode(jsonMap);
-    final key = await getOrCreateEntityKey(type);
-    late String encryptedData, header;
-    if (type.isZipped) {
-      final ChaChaEncryptionResult result = await gzipAndEncryptJson(
-        jsonMap,
-        key,
-      );
-      encryptedData = result.encData;
-      header = result.header;
-    } else {
-      final encryptedKeyData = await CryptoUtil.encryptChaCha(
-        utf8.encode(plainText),
-        key,
-      );
-      encryptedData = CryptoUtil.bin2base64(encryptedKeyData.encryptedData!);
-      header = CryptoUtil.bin2base64(encryptedKeyData.header!);
-    }
     debugPrint(
       " ${id == null ? 'Adding' : 'Updating'} entity of type: " + type.name,
     );
-
-    final EntityData data = id == null || addWithCustomID
-        ? await _gateway.createEntity(type, id, encryptedData, header)
-        : await _gateway.updateEntity(
-            type,
-            id,
-            encryptedData,
-            header,
-            expectedUpdatedAt: expectedUpdatedAt,
-          );
+    final saved = await rust.save(
+      session: _session(),
+      entityType: _rustType(type),
+      id: id,
+      createWithId: addWithCustomID,
+      plaintext: plainText,
+      expectedUpdatedAt: expectedUpdatedAt,
+      cachedKey: _cachedKey(type),
+    );
+    if (saved.wrappedKey case final wrapped?) {
+      await _cacheKey(type, wrapped);
+    }
     final localData = LocalEntityData(
-      id: data.id,
+      id: saved.entity.id,
       type: type,
-      data: plainText,
-      ownerID: data.userID,
-      updatedAt: data.updatedAt,
+      data: saved.entity.data,
+      ownerID: saved.entity.userId,
+      updatedAt: saved.entity.updatedAt,
     );
 
     await _db.upsertEntities([localData]);
@@ -108,7 +120,7 @@ class EntityService {
   }
 
   Future<void> deleteEntry(String id) async {
-    await _gateway.deleteEntity(id);
+    await rust.delete(session: _session(), id: id);
     await _db.deleteEntities([id]);
   }
 
@@ -134,107 +146,59 @@ class EntityService {
   }) async {
     final int lastSyncTime =
         _prefs.getInt(_getEntityLastSyncTimePrefix(type)) ?? 0;
-    final List<EntityData> result = await _gateway.getDiff(
-      type,
-      lastSyncTime,
+    final page = await rust.diff(
+      session: _session(),
+      entityType: _rustType(type),
+      since: lastSyncTime,
       limit: fetchLimit,
+      cachedKey: _cachedKey(type),
     );
-    if (result.isEmpty) {
+    if (page.updated.isEmpty && page.deleted.isEmpty) {
       return prevFetchCount;
     }
-    final bool hasMoreItems = result.length == fetchLimit;
-    _logger.info("${result.length} entries of type $type fetched");
-    final maxSyncTime = result.map((e) => e.updatedAt).reduce(max);
-    final List<String> deletedIDs = result
-        .where((element) => element.isDeleted)
-        .map((e) => e.id)
-        .toList();
-    if (deletedIDs.isNotEmpty) {
-      _logger.info("${deletedIDs.length} entries of type $type deleted");
-      await _db.deleteEntities(deletedIDs);
+    if (page.wrappedKey case final wrapped?) {
+      await _cacheKey(type, wrapped);
     }
-    result.removeWhere((element) => element.isDeleted);
-    if (result.isNotEmpty) {
-      final entityKey = await getOrCreateEntityKey(type);
-      final List<LocalEntityData> entities = [];
-      for (EntityData e in result) {
-        try {
-          late String plainText;
-          if (type.isZipped) {
-            final jsonMap = await decryptAndUnzipJson(
-              entityKey,
-              encryptedData: e.encryptedData!,
-              header: e.header!,
-            );
-            plainText = jsonEncode(jsonMap);
-          } else {
-            final Uint8List decryptedValue = await CryptoUtil.decryptChaCha(
-              CryptoUtil.base642bin(e.encryptedData!),
-              entityKey,
-              CryptoUtil.base642bin(e.header!),
-            );
-            plainText = utf8.decode(decryptedValue);
-          }
-          entities.add(
-            LocalEntityData(
-              id: e.id,
-              type: type,
-              data: plainText,
-              ownerID: e.userID,
-              updatedAt: e.updatedAt,
-            ),
-          );
-        } catch (e, s) {
-          _logger.severe("Failed to decrypted data for key $type", e, s);
-          rethrow;
-        }
-      }
-      if (entities.isNotEmpty) {
-        await _db.upsertEntities(entities);
-      }
+    final total = page.updated.length + page.deleted.length;
+    _logger.info("$total entries of type $type fetched");
+    if (page.deleted.isNotEmpty) {
+      _logger.info("${page.deleted.length} entries of type $type deleted");
+      await _db.deleteEntities(page.deleted);
     }
-    await _prefs.setInt(_getEntityLastSyncTimePrefix(type), maxSyncTime);
-    if (hasMoreItems) {
+    if (page.updated.isNotEmpty) {
+      final entities = [
+        for (final e in page.updated)
+          LocalEntityData(
+            id: e.id,
+            type: type,
+            data: e.data,
+            ownerID: e.userId,
+            updatedAt: e.updatedAt,
+          ),
+      ];
+      await _db.upsertEntities(entities);
+    }
+    await _prefs.setInt(_getEntityLastSyncTimePrefix(type), page.cursor);
+    final fetched = prevFetchCount + page.updated.length;
+    if (page.hasMore) {
       _logger.info("Diff limit reached, pulling again");
-      await _remoteToLocalSync(
-        type,
-        prevFetchCount: prevFetchCount + result.length,
-      );
+      return await _remoteToLocalSync(type, prevFetchCount: fetched);
     }
-    return prevFetchCount + result.length;
+    return fetched;
   }
 
   Future<Uint8List> getOrCreateEntityKey(EntityType type) async {
-    late String encryptedKey;
-    late String header;
     try {
-      if (_prefs.containsKey(_getEntityKeyPrefix(type)) &&
-          _prefs.containsKey(_getEntityHeaderPrefix(type))) {
-        encryptedKey = _prefs.getString(_getEntityKeyPrefix(type))!;
-        header = _prefs.getString(_getEntityHeaderPrefix(type))!;
-      } else {
-        final EntityKey response = await _gateway.getKey(type);
-        encryptedKey = response.encryptedKey;
-        header = response.header;
-        await _prefs.setString(_getEntityKeyPrefix(type), encryptedKey);
-        await _prefs.setString(_getEntityHeaderPrefix(type), header);
-      }
-      final entityKey = CryptoUtil.decryptSync(
-        CryptoUtil.base642bin(encryptedKey),
-        _config.getKey()!,
-        CryptoUtil.base642bin(header),
+      final cached = _cachedKey(type);
+      final resolved = await rust.getOrCreateKey(
+        session: _session(),
+        entityType: _rustType(type),
+        cached: cached,
       );
-      return entityKey;
-    } on EntityKeyNotFound {
-      _logger.info("EntityKeyNotFound generating key for type $type");
-      final key = CryptoUtil.generateKey();
-      final encryptedKeyData = CryptoUtil.encryptSync(key, _config.getKey()!);
-      encryptedKey = CryptoUtil.bin2base64(encryptedKeyData.encryptedData!);
-      header = CryptoUtil.bin2base64(encryptedKeyData.nonce!);
-      await _gateway.createKey(type, encryptedKey, header);
-      await _prefs.setString(_getEntityKeyPrefix(type), encryptedKey);
-      await _prefs.setString(_getEntityHeaderPrefix(type), header);
-      return key;
+      if (cached == null) {
+        await _cacheKey(type, resolved.wrapped);
+      }
+      return Uint8List.fromList(resolved.key);
     } catch (e, s) {
       _logger.severe("Failed to getOrCreateKey for type $type", e, s);
       rethrow;

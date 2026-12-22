@@ -1,18 +1,17 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::Read;
 use std::ops::Range;
 
-use ente_core::crypto::{self, Header, Key, Nonce, SecretVec, blob, secretbox};
-use ente_core::{Session, b64, http};
-use flate2::read::GzDecoder;
+use ente_core::Session;
+use ente_core::crypto;
+use ente_core::{b64, http};
+use ente_user_entity::EntityType;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Number, Value};
 
 use crate::ml_db::try_file_id_from_face_id;
 
-const ENTITY_TYPE: &str = "cgroup";
-const PAGE_SIZE: usize = 500;
+const PAGE_SIZE: u16 = 500;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -30,6 +29,23 @@ pub enum Error {
     MissingKey,
     #[error("invalid people diff: {0}")]
     InvalidDiff(&'static str),
+}
+
+impl From<ente_user_entity::Error> for Error {
+    fn from(error: ente_user_entity::Error) -> Self {
+        match error {
+            ente_user_entity::Error::Http(error) => Self::Http(error),
+            ente_user_entity::Error::Crypto(error) => Self::Crypto(error),
+            ente_user_entity::Error::Base64(error) => Self::Base64(error),
+            ente_user_entity::Error::Decompress(error) => Self::Decompress(error),
+            ente_user_entity::Error::Compress(_) | ente_user_entity::Error::InvalidUtf8(_) => {
+                Self::InvalidDiff("person data is not valid")
+            }
+            ente_user_entity::Error::MissingKey => Self::MissingKey,
+            ente_user_entity::Error::Conflict => Self::InvalidDiff("unexpected conflict"),
+            ente_user_entity::Error::InvalidDiff(message) => Self::InvalidDiff(message),
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -191,13 +207,23 @@ pub fn file_people<'a>(
 }
 
 pub async fn diff(session: &Session, since: i64) -> Result<Page> {
-    let entities = fetch_diff(session, since).await?;
-    let key = if entities.iter().any(|entity| !entity.is_deleted) {
-        Some(fetch_key(session).await?.ok_or(Error::MissingKey)?)
-    } else {
-        None
-    };
-    page(entities, since, key.as_ref())
+    let page =
+        ente_user_entity::diff_decrypted(session, EntityType::CGroup, since, PAGE_SIZE, None)
+            .await?;
+    Ok(Page {
+        updated: page
+            .updated
+            .into_iter()
+            .map(|entity| RemotePerson {
+                id: entity.id,
+                updated_at: entity.updated_at,
+                data: entity.data,
+            })
+            .collect(),
+        deleted: page.deleted,
+        cursor: page.cursor,
+        has_more: page.has_more,
+    })
 }
 
 #[derive(Deserialize)]
@@ -268,168 +294,14 @@ fn whole_number(number: &Number) -> Option<i64> {
     })
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Entity {
-    id: String,
-    encrypted_data: Option<String>,
-    header: Option<String>,
-    is_deleted: bool,
-    updated_at: i64,
-}
-
-async fn fetch_diff(session: &Session, since: i64) -> Result<Vec<Entity>> {
-    #[derive(Deserialize)]
-    struct Response {
-        diff: Vec<Entity>,
-    }
-    let query = [
-        ("sinceTime", since.to_string()),
-        ("limit", PAGE_SIZE.to_string()),
-        ("type", ENTITY_TYPE.to_owned()),
-    ];
-    let response: Response = http::retry(|| async {
-        session
-            .api
-            .get("/user-entity/entity/diff")
-            .query(&query)
-            .send()
-            .await?
-            .error_for_code()
-            .await?
-            .json()
-            .await
-    })
-    .await?;
-    Ok(response.diff)
-}
-
-async fn fetch_key(session: &Session) -> Result<Option<Key>> {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct WrappedKey {
-        encrypted_key: String,
-        header: String,
-    }
-    let wrapped: Option<WrappedKey> = http::retry(|| async {
-        let response = session
-            .api
-            .get("/user-entity/key")
-            .query(&[("type", ENTITY_TYPE)])
-            .send()
-            .await?;
-        if response.status() == 404 {
-            return Ok(None);
-        }
-        response.error_for_code().await?.json().await.map(Some)
-    })
-    .await?;
-    wrapped
-        .map(|wrapped| {
-            let key = SecretVec::new(secretbox::decrypt(
-                &b64::decode(&wrapped.encrypted_key)?,
-                &Nonce::try_from_slice(&b64::decode(&wrapped.header)?)?,
-                &session.master_key,
-            )?);
-            Ok(Key::try_from_slice(&key)?)
-        })
-        .transpose()
-}
-
-fn page(entities: Vec<Entity>, since: i64, key: Option<&Key>) -> Result<Page> {
-    if entities.iter().any(|entity| entity.updated_at <= since) {
-        return Err(Error::InvalidDiff("entity is not newer than the cursor"));
-    }
-    let has_more = entities.len() >= PAGE_SIZE;
-    let cursor = next_cursor(&entities, since, has_more)?;
-    let mut updated = Vec::new();
-    let mut deleted = Vec::new();
-    for entity in entities {
-        if entity.is_deleted {
-            deleted.push(entity.id);
-        } else {
-            let data = decrypt(&entity, key.ok_or(Error::MissingKey)?)?;
-            updated.push(RemotePerson {
-                id: entity.id,
-                updated_at: entity.updated_at,
-                data,
-            });
-        }
-    }
-    Ok(Page {
-        updated,
-        deleted,
-        cursor,
-        has_more,
-    })
-}
-
-fn next_cursor(entities: &[Entity], since: i64, has_more: bool) -> Result<i64> {
-    let Some(newest) = entities.iter().map(|entity| entity.updated_at).max() else {
-        return Ok(since);
-    };
-    if !has_more {
-        return Ok(newest);
-    }
-    if entities.iter().all(|entity| entity.updated_at == newest) {
-        return Err(Error::InvalidDiff(
-            "a full page of people shares one timestamp",
-        ));
-    }
-    Ok(newest - 1)
-}
-
-fn decrypt(entity: &Entity, key: &Key) -> Result<String> {
-    let (Some(data), Some(header)) = (&entity.encrypted_data, &entity.header) else {
-        return Err(Error::InvalidDiff("live entity without encrypted data"));
-    };
-    let compressed = blob::decrypt(
-        &b64::decode(data)?,
-        &Header::try_from_slice(&b64::decode(header)?)?,
-        key,
-    )?;
-    let mut json = String::new();
-    GzDecoder::new(compressed.as_slice())
-        .read_to_string(&mut json)
-        .map_err(Error::Decompress)?;
-    Ok(json)
-}
-
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
-
-    use flate2::Compression;
-    use flate2::write::GzEncoder;
     use serde_json::json;
 
     use super::*;
 
     fn person(value: Value) -> Person {
         Person::from_json(&value.to_string()).unwrap()
-    }
-
-    fn sealed(id: &str, updated_at: i64, plaintext: &[u8], key: &Key) -> Entity {
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(plaintext).unwrap();
-        let encrypted = blob::encrypt(&encoder.finish().unwrap(), key).unwrap();
-        Entity {
-            id: id.to_owned(),
-            encrypted_data: Some(b64::encode(&encrypted.encrypted_data)),
-            header: Some(b64::encode(encrypted.decryption_header.as_bytes())),
-            is_deleted: false,
-            updated_at,
-        }
-    }
-
-    fn tombstone(id: &str, updated_at: i64) -> Entity {
-        Entity {
-            id: id.to_owned(),
-            encrypted_data: None,
-            header: None,
-            is_deleted: true,
-            updated_at,
-        }
     }
 
     #[test]
@@ -691,129 +563,5 @@ mod tests {
             "rejectedFaceIDs": ["10_a"],
         }));
         assert_eq!(parsed.file_ids(), BTreeSet::from([10]));
-    }
-
-    #[test]
-    fn page_decrypts_live_people_and_lists_deletions() {
-        let key = Key::generate();
-        let data = br#"{"name":"Ada"}"#;
-        let page = page(
-            vec![
-                sealed("p1", 20, data, &key),
-                tombstone("p2", 30),
-                sealed("p3", 25, b"{}", &key),
-            ],
-            10,
-            Some(&key),
-        )
-        .unwrap();
-        let updated: Vec<_> = page
-            .updated
-            .iter()
-            .map(|person| (person.id.as_str(), person.updated_at, person.data.as_str()))
-            .collect();
-        assert_eq!(updated, [("p1", 20, r#"{"name":"Ada"}"#), ("p3", 25, "{}")]);
-        assert_eq!(page.deleted, ["p2"]);
-        assert_eq!(page.cursor, 30);
-        assert!(!page.has_more);
-    }
-
-    #[test]
-    fn empty_page_keeps_the_cursor() {
-        let page = page(Vec::new(), 42, None).unwrap();
-        assert!(page.updated.is_empty() && page.deleted.is_empty());
-        assert_eq!(page.cursor, 42);
-        assert!(!page.has_more);
-    }
-
-    #[test]
-    fn deletions_need_no_key() {
-        let page = page(vec![tombstone("p1", 5)], 0, None).unwrap();
-        assert_eq!(page.deleted, ["p1"]);
-    }
-
-    #[test]
-    fn a_full_page_reports_more_and_rereads_its_newest_timestamp() {
-        let entities = (1..=PAGE_SIZE as i64)
-            .map(|updated_at| tombstone(&updated_at.to_string(), updated_at))
-            .collect();
-        let page = page(entities, 0, None).unwrap();
-        assert!(page.has_more);
-        assert_eq!(page.cursor, PAGE_SIZE as i64 - 1);
-    }
-
-    #[test]
-    fn a_full_page_cut_inside_a_tie_resumes_before_the_tie() {
-        let entities = (1..PAGE_SIZE as i64)
-            .chain([1000])
-            .map(|updated_at| tombstone(&updated_at.to_string(), updated_at))
-            .collect();
-        let page = page(entities, 0, None).unwrap();
-        assert!(page.has_more);
-        assert_eq!(page.cursor, 999);
-    }
-
-    #[test]
-    fn a_full_page_sharing_one_timestamp_is_an_error() {
-        let entities = (0..PAGE_SIZE)
-            .map(|index| tombstone(&index.to_string(), 7))
-            .collect();
-        assert!(matches!(
-            page(entities, 0, None),
-            Err(Error::InvalidDiff(_))
-        ));
-    }
-
-    #[test]
-    fn live_people_without_a_key_are_an_error() {
-        let key = Key::generate();
-        assert!(matches!(
-            page(vec![sealed("p1", 5, b"{}", &key)], 0, None),
-            Err(Error::MissingKey)
-        ));
-    }
-
-    #[test]
-    fn rejects_entities_that_do_not_advance_the_cursor() {
-        assert!(matches!(
-            page(vec![tombstone("p1", 10)], 10, None),
-            Err(Error::InvalidDiff(_))
-        ));
-    }
-
-    #[test]
-    fn rejects_live_entities_without_encrypted_data() {
-        let key = Key::generate();
-        let mut entity = sealed("p1", 5, b"{}", &key);
-        entity.header = None;
-        assert!(matches!(
-            page(vec![entity], 0, Some(&key)),
-            Err(Error::InvalidDiff(_))
-        ));
-    }
-
-    #[test]
-    fn wrong_key_or_uncompressed_data_fails() {
-        let key = Key::generate();
-        assert!(matches!(
-            page(
-                vec![sealed("p1", 5, b"{}", &key)],
-                0,
-                Some(&Key::generate())
-            ),
-            Err(Error::Crypto(_))
-        ));
-        let encrypted = blob::encrypt(b"{}", &key).unwrap();
-        let plain = Entity {
-            id: "p1".to_owned(),
-            encrypted_data: Some(b64::encode(&encrypted.encrypted_data)),
-            header: Some(b64::encode(encrypted.decryption_header.as_bytes())),
-            is_deleted: false,
-            updated_at: 5,
-        };
-        assert!(matches!(
-            page(vec![plain], 0, Some(&key)),
-            Err(Error::Decompress(_))
-        ));
     }
 }
