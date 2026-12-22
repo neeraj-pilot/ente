@@ -76,6 +76,21 @@ class EntityService {
     return await _db.getEntity(type, id);
   }
 
+  Session session() => _session();
+
+  rust.WrappedKey? cachedEntityKey(EntityType type) => _cachedKey(type);
+
+  Future<void> saveLocalEntity(
+    LocalEntityData entity, {
+    rust.WrappedKey? wrappedKey,
+  }) async {
+    if (wrappedKey != null) {
+      await _cacheKey(entity.type, wrappedKey);
+    }
+    await _db.upsertEntities([entity]);
+    syncEntities().ignore();
+  }
+
   Future<LocalEntityData> addOrUpdate(
     EntityType type,
     Map<String, dynamic> jsonMap, {
