@@ -11,8 +11,6 @@ use serde_json::{Map, Number, Value};
 
 use crate::ml_db::try_file_id_from_face_id;
 
-const PAGE_SIZE: u16 = 500;
-
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -207,7 +205,12 @@ pub fn file_people<'a>(
 }
 
 pub async fn diff(session: &Session, since: i64) -> Result<Page> {
-    let page = ente_user_entity::diff(session, EntityType::CGroup, since, PAGE_SIZE, None).await?;
+    let page = http::retry_if(
+        http::RetryProfile::Interactive,
+        || ente_user_entity::diff(session, EntityType::CGroup, since, None),
+        |error| matches!(error, ente_user_entity::Error::Http(e) if e.is_retryable()),
+    )
+    .await?;
     Ok(Page {
         updated: page
             .updated

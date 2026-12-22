@@ -28,13 +28,13 @@ async fn run(museum: &Museum) -> TestResult {
         hidden: BTreeSet::new(),
     };
 
-    let created = write(&owner, &base, None, None, None).await?;
+    let created = write(&owner, &base, None, None).await?;
     let key = created
         .wrapped_key
         .ok_or("expected library_share wrapped key")?;
 
     let (listed, _) = list(&owner, Some(&key)).await?;
-    assert_eq!(listed, [created.stored.clone()]);
+    assert_eq!(listed, std::slice::from_ref(&created.stored));
 
     // Concurrent remote update advances updatedAt on server.
     let remote = Config {
@@ -44,14 +44,7 @@ async fn run(museum: &Museum) -> TestResult {
         unshared_before: BTreeSet::from([1, 2]),
         ..base.clone()
     };
-    let remote_saved = write(
-        &owner,
-        &remote,
-        Some(&base),
-        Some(created.stored.updated_at),
-        Some(&key),
-    )
-    .await?;
+    let remote_saved = write(&owner, &remote, Some(&created.stored), Some(&key)).await?;
     assert!(remote_saved.stored.updated_at > created.stored.updated_at);
 
     // Stale write hits 409, pulls remote, 3-way merges, and saves.
@@ -60,14 +53,7 @@ async fn run(museum: &Museum) -> TestResult {
         hidden: BTreeSet::from([3]),
         ..base.clone()
     };
-    let merged = write(
-        &owner,
-        &desired,
-        Some(&base),
-        Some(created.stored.updated_at),
-        Some(&key),
-    )
-    .await?;
+    let merged = write(&owner, &desired, Some(&created.stored), Some(&key)).await?;
     assert!(merged.stored.updated_at > remote_saved.stored.updated_at);
     assert_eq!(
         merged.stored.config,
@@ -82,14 +68,14 @@ async fn run(museum: &Museum) -> TestResult {
     );
 
     let (after_merge, _) = list(&owner, Some(&key)).await?;
-    assert_eq!(after_merge, [merged.stored.clone()]);
+    assert_eq!(after_merge, std::slice::from_ref(&merged.stored));
 
     // Deleting remotely removes it from list; creating again restores the row via createOrRestoreDeleted.
     ente_user_entity::delete(&owner, &merged.stored.id).await?;
     let (after_delete, _) = list(&owner, Some(&key)).await?;
     assert!(after_delete.is_empty());
 
-    let restored = write(&owner, &merged.stored.config, None, None, Some(&key)).await?;
+    let restored = write(&owner, &merged.stored.config, None, Some(&key)).await?;
     assert_eq!(restored.stored.config, merged.stored.config);
 
     let (after_restore, _) = list(&owner, Some(&key)).await?;
