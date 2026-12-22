@@ -1,7 +1,9 @@
 #[cfg(feature = "gzip")]
 use std::io::{Read, Write};
 
-use ente_core::crypto::{self, Header, Key, Nonce, SecretVec, blob, secretbox};
+use ente_core::crypto::{self, Key, Nonce, SecretVec, secretbox};
+#[cfg(feature = "gzip")]
+use ente_core::crypto::{Header, blob};
 use ente_core::{Session, b64, http};
 #[cfg(feature = "gzip")]
 use flate2::Compression;
@@ -58,6 +60,7 @@ pub enum EntityType {
 }
 
 impl EntityType {
+    #[cfg(feature = "gzip")]
     const fn as_str(self) -> &'static str {
         match self {
             Self::Location => "location",
