@@ -37,8 +37,8 @@ async fn run(museum: &Museum) -> TestResult {
     assert_eq!(saved_loc.entity.user_id, owner.user_id);
     assert_eq!(saved_loc.entity.data, location_json);
 
-    let loc_page = diff(&owner, EntityType::Location, 0, 500, None).await?;
-    assert_eq!(loc_page.updated, [saved_loc.entity.clone()]);
+    let loc_page = diff(&owner, EntityType::Location, 0, None).await?;
+    assert_eq!(loc_page.updated, std::slice::from_ref(&saved_loc.entity));
     assert!(loc_page.deleted.is_empty());
     assert_eq!(loc_page.wrapped_key, Some(first.wrapped.clone()));
 
@@ -82,12 +82,12 @@ async fn run(museum: &Museum) -> TestResult {
     .await?;
     assert!(updated_share.entity.updated_at > saved_share.entity.updated_at);
 
-    let share_page = diff(&owner, EntityType::LibraryShare, 0, 500, Some(&share_key)).await?;
+    let share_page = diff(&owner, EntityType::LibraryShare, 0, Some(&share_key)).await?;
     assert_eq!(share_page.updated, [updated_share.entity]);
     assert!(share_page.wrapped_key.is_none());
 
     delete(&owner, &saved_loc.entity.id).await?;
-    let after_delete = diff(&owner, EntityType::Location, loc_page.cursor, 500, None).await?;
+    let after_delete = diff(&owner, EntityType::Location, loc_page.cursor, None).await?;
     assert!(after_delete.updated.is_empty());
     assert_eq!(after_delete.deleted, [saved_loc.entity.id]);
     assert!(after_delete.wrapped_key.is_none());

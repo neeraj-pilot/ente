@@ -1,11 +1,10 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use ente_core::Session;
-use ente_user_entity::{Entity, EntityType, WrappedKey};
+use ente_user_entity::{EntityType, WrappedKey, diff_all_live};
 use serde_json::{Value, json};
 
 pub const SCHEMA_VERSION: u32 = 1;
-const PAGE_SIZE: u16 = 500;
 const WRITE_ATTEMPTS: usize = 2;
 
 #[derive(Debug, thiserror::Error)]
@@ -28,7 +27,7 @@ pub enum Role {
 }
 
 impl Role {
-    pub fn from_wire(value: Option<&str>) -> Self {
+    fn from_wire(value: Option<&str>) -> Self {
         match value {
             Some(role) if role.eq_ignore_ascii_case("collaborator") => Self::Collaborator,
             Some(role) if role.eq_ignore_ascii_case("admin") => Self::Admin,
@@ -36,7 +35,7 @@ impl Role {
         }
     }
 
-    pub const fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Viewer => "viewer",
             Self::Collaborator => "collaborator",
@@ -58,6 +57,7 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredConfig {
     pub id: String,
+    pub user_id: i64,
     pub config: Config,
     pub updated_at: i64,
 }
@@ -131,6 +131,7 @@ pub fn decode(
     };
     Ok(StoredConfig {
         id: id.to_owned(),
+        user_id: entity_owner_id,
         config,
         updated_at,
     })
@@ -171,7 +172,7 @@ pub async fn list(
     session: &Session,
     cached_key: Option<&WrappedKey>,
 ) -> Result<(Vec<StoredConfig>, Option<WrappedKey>)> {
-    let (live, wrapped_key) = fetch_all_live(session, cached_key).await?;
+    let (live, wrapped_key) = diff_all_live(session, EntityType::LibraryShare, cached_key).await?;
     let mut configs = Vec::new();
     for entity in live.into_values() {
         if entity.user_id != session.user_id {
@@ -199,8 +200,7 @@ pub async fn list(
 pub async fn write(
     session: &Session,
     desired: &Config,
-    base: Option<&Config>,
-    expected_updated_at: Option<i64>,
+    base: Option<&StoredConfig>,
     cached_key: Option<&WrappedKey>,
 ) -> Result<WrittenConfig> {
     if desired.recipient_user_id <= 0 || desired.recipient_user_id == session.user_id {
@@ -210,7 +210,7 @@ pub async fn write(
     }
     let id = entity_id(session.user_id, desired.recipient_user_id);
     let mut current = desired.clone();
-    let mut expected = expected_updated_at;
+    let mut expected = base.map(|b| b.updated_at);
     let mut discovered_key: Option<WrappedKey> = None;
 
     for attempt in 0..WRITE_ATTEMPTS {
@@ -244,6 +244,7 @@ pub async fn write(
                 return Ok(WrittenConfig {
                     stored: StoredConfig {
                         id: saved.entity.id,
+                        user_id: saved.entity.user_id,
                         config: current,
                         updated_at: saved.entity.updated_at,
                     },
@@ -252,63 +253,29 @@ pub async fn write(
                 });
             }
             Err(ente_user_entity::Error::Conflict) if attempt + 1 < WRITE_ATTEMPTS => {
-                let (mut live, key) = fetch_all_live(session, active_key).await?;
+                let (mut live, key) =
+                    diff_all_live(session, EntityType::LibraryShare, active_key).await?;
                 if let Some(key) = key {
                     discovered_key = Some(key);
                 }
-                if let Some(entity) = live.remove(&id) {
-                    let remote = decode(
-                        session.user_id,
-                        &entity.id,
-                        entity.user_id,
-                        &entity.data,
-                        entity.updated_at,
-                    )?;
-                    current = merge(base, &current, &remote.config);
-                    expected = Some(remote.updated_at);
-                } else {
-                    expected = None;
-                }
+                let Some(entity) = live.remove(&id) else {
+                    return Err(Error::Conflict);
+                };
+                let remote = decode(
+                    session.user_id,
+                    &entity.id,
+                    entity.user_id,
+                    &entity.data,
+                    entity.updated_at,
+                )?;
+                current = merge(base.map(|b| &b.config), &current, &remote.config);
+                expected = Some(remote.updated_at);
             }
             Err(ente_user_entity::Error::Conflict) => return Err(Error::Conflict),
             Err(error) => return Err(error.into()),
         }
     }
     Err(Error::Conflict)
-}
-
-async fn fetch_all_live(
-    session: &Session,
-    cached_key: Option<&WrappedKey>,
-) -> Result<(HashMap<String, Entity>, Option<WrappedKey>)> {
-    let mut cursor = 0;
-    let mut live = HashMap::new();
-    let mut discovered_key: Option<WrappedKey> = None;
-
-    loop {
-        let active_key = discovered_key.as_ref().or(cached_key);
-        let page = ente_user_entity::diff(
-            session,
-            EntityType::LibraryShare,
-            cursor,
-            PAGE_SIZE,
-            active_key,
-        )
-        .await?;
-        if let Some(key) = page.wrapped_key {
-            discovered_key = Some(key);
-        }
-        for id in page.deleted {
-            live.remove(&id);
-        }
-        for entity in page.updated {
-            live.insert(entity.id.clone(), entity);
-        }
-        cursor = page.cursor;
-        if !page.has_more {
-            return Ok((live, discovered_key));
-        }
-    }
 }
 
 fn merge_set(
@@ -554,15 +521,21 @@ mod tests {
             .await;
 
         let session = test_session(server.url(), master);
-        let base = base_config();
+        let base = StoredConfig {
+            id: "ls_1_2".to_owned(),
+            user_id: 1,
+            config: base_config(),
+            updated_at: 1,
+        };
         let desired = Config {
             unshared_before: BTreeSet::new(),
             hidden: BTreeSet::from([3]),
-            ..base.clone()
+            ..base.config.clone()
         };
-        let written = write(&session, &desired, Some(&base), Some(1), Some(&wrapped))
+        let written = write(&session, &desired, Some(&base), Some(&wrapped))
             .await
             .unwrap();
+        assert_eq!(written.stored.user_id, 1);
         assert_eq!(written.stored.updated_at, 3);
         assert!(written.stored.config.enabled);
         assert_eq!(written.stored.config.default_role, Role::Admin);
@@ -576,6 +549,138 @@ mod tests {
         first_put.assert_async().await;
         diff_mock.assert_async().await;
         second_put.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn write_merges_concurrent_create_and_returns_discovered_key() {
+        let mut server = Server::new_async().await;
+        let master = Key::generate();
+        let entity_key = Key::generate();
+        let wrapped = wrap_key(&entity_key, &master);
+        let remote = remote_config();
+        let (enc_data, header) = seal_gzipped(&encode(&remote), &entity_key);
+
+        let ensure_mock = server
+            .mock("POST", "/user-entity/key/ensure")
+            .match_body(Matcher::PartialJson(json!({ "type": "library_share" })))
+            .with_status(200)
+            .with_body(
+                json!({
+                    "userID": 1,
+                    "type": "library_share",
+                    "encryptedKey": wrapped.encrypted_key,
+                    "header": wrapped.header,
+                    "createdAt": 1
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let post_mock = server
+            .mock("POST", "/user-entity/entity")
+            .match_body(Matcher::PartialJson(json!({
+                "id": "ls_1_2",
+                "type": "library_share"
+            })))
+            .with_status(409)
+            .expect(1)
+            .create_async()
+            .await;
+        let diff_mock = server
+            .mock("GET", "/user-entity/entity/diff")
+            .match_query(Matcher::AllOf(vec![
+                Matcher::UrlEncoded("sinceTime".into(), "0".into()),
+                Matcher::UrlEncoded("limit".into(), "500".into()),
+                Matcher::UrlEncoded("type".into(), "library_share".into()),
+            ]))
+            .with_status(200)
+            .with_body(
+                json!({
+                    "diff": [{
+                        "id": "ls_1_2",
+                        "userID": 1,
+                        "type": "library_share",
+                        "encryptedData": enc_data,
+                        "header": header,
+                        "isDeleted": false,
+                        "updatedAt": 2
+                    }]
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let key_mock = server
+            .mock("GET", "/user-entity/key")
+            .match_query(Matcher::UrlEncoded("type".into(), "library_share".into()))
+            .with_status(200)
+            .with_body(
+                json!({
+                    "userID": 1,
+                    "type": "library_share",
+                    "encryptedKey": wrapped.encrypted_key,
+                    "header": wrapped.header,
+                    "createdAt": 1
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+        let put_mock = server
+            .mock("PUT", "/user-entity/entity")
+            .match_body(Matcher::PartialJson(json!({
+                "id": "ls_1_2",
+                "type": "library_share",
+                "expectedUpdatedAt": 2
+            })))
+            .with_status(200)
+            .with_body(
+                json!({
+                    "id": "ls_1_2",
+                    "userID": 1,
+                    "type": "library_share",
+                    "encryptedData": enc_data,
+                    "header": header,
+                    "isDeleted": false,
+                    "updatedAt": 3
+                })
+                .to_string(),
+            )
+            .expect(1)
+            .create_async()
+            .await;
+
+        let session = test_session(server.url(), master);
+        let desired = Config {
+            recipient_user_id: 2,
+            enabled: false,
+            default_role: Role::Viewer,
+            added_automatically: BTreeSet::new(),
+            unshared_before: BTreeSet::new(),
+            hidden: BTreeSet::from([3]),
+        };
+        let written = write(&session, &desired, None, None).await.unwrap();
+        assert_eq!(written.stored.user_id, 1);
+        assert_eq!(written.stored.updated_at, 3);
+        assert_eq!(written.wrapped_key, Some(wrapped));
+        assert_eq!(
+            written.stored.config.added_automatically,
+            BTreeSet::from([4])
+        );
+        assert_eq!(
+            written.stored.config.unshared_before,
+            BTreeSet::from([1, 2])
+        );
+        assert_eq!(written.stored.config.hidden, BTreeSet::from([3]));
+
+        ensure_mock.assert_async().await;
+        post_mock.assert_async().await;
+        diff_mock.assert_async().await;
+        key_mock.assert_async().await;
+        put_mock.assert_async().await;
     }
 
     #[tokio::test]
@@ -615,8 +720,13 @@ mod tests {
             .await;
 
         let session = test_session(server.url(), master);
-        let base = base_config();
-        let err = write(&session, &base, Some(&base), Some(1), Some(&wrapped))
+        let base = StoredConfig {
+            id: "ls_1_2".to_owned(),
+            user_id: 1,
+            config: base_config(),
+            updated_at: 1,
+        };
+        let err = write(&session, &base.config, Some(&base), Some(&wrapped))
             .await
             .unwrap_err();
         assert!(

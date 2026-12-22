@@ -71,6 +71,7 @@ impl From<Config> for LibrarySharingConfigData {
 
 pub struct StoredLibrarySharingConfig {
     pub id: String,
+    pub user_id: i64,
     pub config: LibrarySharingConfigData,
     pub updated_at: i64,
 }
@@ -79,6 +80,18 @@ impl From<StoredConfig> for StoredLibrarySharingConfig {
     fn from(value: StoredConfig) -> Self {
         Self {
             id: value.id,
+            user_id: value.user_id,
+            config: value.config.into(),
+            updated_at: value.updated_at,
+        }
+    }
+}
+
+impl From<StoredLibrarySharingConfig> for StoredConfig {
+    fn from(value: StoredLibrarySharingConfig) -> Self {
+        Self {
+            id: value.id,
+            user_id: value.user_id,
             config: value.config.into(),
             updated_at: value.updated_at,
         }
@@ -120,17 +133,15 @@ pub fn decode_library_sharing_config(
 pub async fn write_library_sharing_config(
     session: &Session,
     desired: LibrarySharingConfigData,
-    base: Option<LibrarySharingConfigData>,
-    expected_updated_at: Option<i64>,
+    base: Option<StoredLibrarySharingConfig>,
     cached_key: Option<WrappedKey>,
 ) -> Result<WrittenLibrarySharingConfig, LibrarySharingError> {
     let desired: Config = desired.into();
-    let base: Option<Config> = base.map(Into::into);
+    let base: Option<StoredConfig> = base.map(Into::into);
     Ok(library_sharing::write(
         session.as_ref(),
         &desired,
         base.as_ref(),
-        expected_updated_at,
         cached_key.as_ref(),
     )
     .await?
