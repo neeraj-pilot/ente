@@ -1,12 +1,9 @@
-use std::collections::HashMap;
-
 use ente_core::Session;
 use ente_location::Coordinate;
-use ente_user_entity::{Entity, EntityType, WrappedKey};
+use ente_user_entity::{EntityType, WrappedKey, diff_all_live};
 use serde_json::{Value, json};
 
 const KILOMETERS_PER_DEGREE: f64 = 111.16;
-const PAGE_SIZE: u16 = 500;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -39,6 +36,7 @@ impl LocationTag {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredLocationTag {
     pub id: String,
+    pub user_id: i64,
     pub tag: LocationTag,
     pub updated_at: i64,
 }
@@ -68,7 +66,12 @@ pub fn encode(tag: &LocationTag) -> Result<String> {
     .to_string())
 }
 
-pub fn decode(id: &str, data: &str, updated_at: i64) -> Result<StoredLocationTag> {
+pub fn decode(
+    id: &str,
+    entity_owner_id: i64,
+    data: &str,
+    updated_at: i64,
+) -> Result<StoredLocationTag> {
     let value: Value =
         serde_json::from_str(data).map_err(|err| Error::InvalidTag(err.to_string()))?;
     let object = value
@@ -82,7 +85,6 @@ pub fn decode(id: &str, data: &str, updated_at: i64) -> Result<StoredLocationTag
     let radius = object
         .get("radius")
         .and_then(Value::as_f64)
-        .filter(|value| value.is_finite())
         .ok_or_else(|| Error::InvalidTag("Invalid location tag radius".to_owned()))?;
     let center = object
         .get("centerPoint")
@@ -91,15 +93,14 @@ pub fn decode(id: &str, data: &str, updated_at: i64) -> Result<StoredLocationTag
     let latitude = center
         .get("latitude")
         .and_then(Value::as_f64)
-        .filter(|value| value.is_finite())
         .ok_or_else(|| Error::InvalidTag("Invalid latitude".to_owned()))?;
     let longitude = center
         .get("longitude")
         .and_then(Value::as_f64)
-        .filter(|value| value.is_finite())
         .ok_or_else(|| Error::InvalidTag("Invalid longitude".to_owned()))?;
     Ok(StoredLocationTag {
         id: id.to_owned(),
+        user_id: entity_owner_id,
         tag: LocationTag {
             name,
             radius,
@@ -114,33 +115,10 @@ pub async fn list(
     session: &Session,
     cached_key: Option<&WrappedKey>,
 ) -> Result<(Vec<StoredLocationTag>, Option<WrappedKey>)> {
-    let mut cursor = 0;
-    let mut live: HashMap<String, Entity> = HashMap::new();
-    let mut discovered_key: Option<WrappedKey> = None;
-
-    loop {
-        let active_key = discovered_key.as_ref().or(cached_key);
-        let page =
-            ente_user_entity::diff(session, EntityType::Location, cursor, PAGE_SIZE, active_key)
-                .await?;
-        if let Some(key) = page.wrapped_key {
-            discovered_key = Some(key);
-        }
-        for id in page.deleted {
-            live.remove(&id);
-        }
-        for entity in page.updated {
-            live.insert(entity.id.clone(), entity);
-        }
-        cursor = page.cursor;
-        if !page.has_more {
-            break;
-        }
-    }
-
+    let (live, discovered_key) = diff_all_live(session, EntityType::Location, cached_key).await?;
     let mut tags = Vec::new();
     for entity in live.into_values() {
-        match decode(&entity.id, &entity.data, entity.updated_at) {
+        match decode(&entity.id, entity.user_id, &entity.data, entity.updated_at) {
             Ok(tag) => tags.push(tag),
             Err(error) => log::warn!("Ignoring invalid location tag {}: {error}", entity.id),
         }
@@ -159,6 +137,7 @@ pub async fn create(
     Ok(WrittenLocationTag {
         stored: StoredLocationTag {
             id: saved.entity.id,
+            user_id: saved.entity.user_id,
             tag: tag.clone(),
             updated_at: saved.entity.updated_at,
         },
@@ -180,6 +159,7 @@ pub async fn update(
     Ok(WrittenLocationTag {
         stored: StoredLocationTag {
             id: saved.entity.id,
+            user_id: saved.entity.user_id,
             tag: tag.clone(),
             updated_at: saved.entity.updated_at,
         },
@@ -199,10 +179,7 @@ fn validate(tag: &LocationTag) -> Result<()> {
             "Radius must be a positive finite number".to_owned(),
         ));
     }
-    if !tag.latitude.is_finite()
-        || !(-90.0..=90.0).contains(&tag.latitude)
-        || tag.latitude.to_radians().cos().abs() == 0.0
-    {
+    if !tag.latitude.is_finite() || !(-89.999..=89.999).contains(&tag.latitude) {
         return Err(Error::InvalidTag("Invalid latitude".to_owned()));
     }
     if !tag.longitude.is_finite() || !(-180.0..=180.0).contains(&tag.longitude) {
@@ -235,8 +212,9 @@ mod tests {
         assert!((parsed["aSquare"].as_f64().unwrap() - expected_a * expected_a).abs() < 1e-12);
         assert!((parsed["bSquare"].as_f64().unwrap() - expected_b * expected_b).abs() < 1e-12);
 
-        let decoded = decode("loc_1", &encoded, 42).unwrap();
+        let decoded = decode("loc_1", 7, &encoded, 42).unwrap();
         assert_eq!(decoded.id, "loc_1");
+        assert_eq!(decoded.user_id, 7);
         assert_eq!(decoded.updated_at, 42);
         assert_eq!(decoded.tag, tag);
     }
@@ -249,7 +227,7 @@ mod tests {
             "centerPoint": {"latitude": 12.9716, "longitude": 77.5946},
         })
         .to_string();
-        let decoded = decode("loc_2", &web_json, 7).unwrap();
+        let decoded = decode("loc_2", 7, &web_json, 7).unwrap();
         assert_eq!(decoded.tag.name, "Office");
         assert_eq!(decoded.tag.radius, 5.0);
 
@@ -259,7 +237,7 @@ mod tests {
             json!({"name": "X", "radius": 5.0}),
             json!({"name": "X", "radius": 5.0, "centerPoint": {"latitude": 1.0}}),
         ] {
-            assert!(decode("loc", &bad.to_string(), 1).is_err(), "{bad}");
+            assert!(decode("loc", 7, &bad.to_string(), 1).is_err(), "{bad}");
         }
     }
 
@@ -272,6 +250,14 @@ mod tests {
             },
             LocationTag {
                 radius: f64::NAN,
+                ..sample()
+            },
+            LocationTag {
+                latitude: 90.0,
+                ..sample()
+            },
+            LocationTag {
+                latitude: -90.0,
                 ..sample()
             },
             LocationTag {

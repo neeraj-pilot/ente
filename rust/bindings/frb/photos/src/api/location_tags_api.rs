@@ -33,6 +33,7 @@ pub struct _LocationTag {
 #[frb(mirror(StoredLocationTag))]
 pub struct _StoredLocationTag {
     pub id: String,
+    pub user_id: i64,
     pub tag: LocationTag,
     pub updated_at: i64,
 }
@@ -47,10 +48,16 @@ pub struct _WrittenLocationTag {
 #[frb(sync)]
 pub fn decode_location_tag(
     id: String,
+    entity_owner_id: i64,
     data: String,
     updated_at: i64,
 ) -> Result<StoredLocationTag, LocationTagError> {
-    Ok(location_tags::decode(&id, &data, updated_at)?)
+    Ok(location_tags::decode(
+        &id,
+        entity_owner_id,
+        &data,
+        updated_at,
+    )?)
 }
 
 pub async fn create_location_tag(

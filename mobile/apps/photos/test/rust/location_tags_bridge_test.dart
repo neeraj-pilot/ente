@@ -19,7 +19,7 @@ void main() {
     'location tags through Rust',
     () {
       late HttpServer server;
-      late _FakeUserEntityServer backend;
+      late FakeUserEntityServer backend;
       late Directory tempDir;
       late SqliteDatabase db;
       late SharedPreferences prefs;
@@ -31,7 +31,7 @@ void main() {
             EntePhotosRust.init(externalLibrary: ExternalLibrary.open(library)),
       );
       setUp(() async {
-        backend = _FakeUserEntityServer();
+        backend = FakeUserEntityServer();
         server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
         server.listen(backend.handle);
         addTearDown(() => server.close(force: true));
@@ -59,10 +59,7 @@ void main() {
           sessionProvider: () => session,
           db: _FakeFilesDB(db),
         );
-        locationService = LocationService(
-          entityService: entityService,
-          autoLoadIndex: false,
-        );
+        locationService = LocationService.forTesting(entityService);
       });
 
       test(
@@ -84,8 +81,11 @@ void main() {
           expect(home.item.centerPoint.latitude, closeTo(37.7749, 1e-6));
           expect(home.item.centerPoint.longitude, closeTo(-122.4194, 1e-6));
 
-          // Verify stored raw JSON includes Mercator ellipse axes computed in Rust.
-          final storedRows = await db.getAll('SELECT data FROM entities');
+          // Verify stored raw JSON includes Mercator ellipse axes computed in Rust and real ownerID.
+          final storedRows = await db.getAll(
+            'SELECT ownerID, data FROM entities',
+          );
+          expect(storedRows.single['ownerID'], 1);
           final raw =
               jsonDecode(storedRows.single['data'] as String)
                   as Map<String, dynamic>;
@@ -107,6 +107,12 @@ void main() {
             ),
           );
 
+          final updatedRow = await db.get(
+            'SELECT ownerID FROM entities WHERE id = ?',
+            [home.id],
+          );
+          expect(updatedRow['ownerID'], 1);
+
           final updatedTags = (await locationService.getLocationTags())
               .toList();
           expect(updatedTags.single.item.name, 'Work');
@@ -124,9 +130,22 @@ void main() {
 
           await locationService.deleteLocationTag(home.id);
           expect(await locationService.getLocationTags(), isEmpty);
-          expect(backend.deletedIds, [home.id]);
+          expect(backend.entities[home.id]?['isDeleted'], isTrue);
         },
       );
+
+      test('rejects pole latitudes from addLocation', () async {
+        for (final lat in [90.0, -90.0]) {
+          await expectLater(
+            locationService.addLocation(
+              'Pole',
+              Location(latitude: lat, longitude: 0),
+              10,
+            ),
+            throwsA(anything),
+          );
+        }
+      });
     },
     skip: library.isEmpty
         ? 'Set ENTE_PHOTOS_FRB_LIBRARY to run against Rust'
@@ -141,113 +160,4 @@ class _FakeFilesDB extends Fake implements FilesDB {
 
   @override
   Future<SqliteDatabase> get sqliteAsyncDB async => _db;
-}
-
-class _FakeUserEntityServer {
-  final Map<String, Map<String, dynamic>> _keys = {};
-  final Map<String, Map<String, dynamic>> _entities = {};
-  final List<String> deletedIds = [];
-  int _nextClock = 1;
-  int _nextId = 1;
-
-  Future<void> handle(HttpRequest request) async {
-    final path = request.uri.path;
-    final method = request.method;
-    if (path == '/user-entity/key' && method == 'GET') {
-      final key = _keys[request.uri.queryParameters['type']!];
-      if (key == null) {
-        request.response.statusCode = HttpStatus.notFound;
-      } else {
-        _writeJson(request.response, key);
-      }
-    } else if (path == '/user-entity/key/ensure' && method == 'POST') {
-      final body = await _readJson(request);
-      final type = body['type'] as String;
-      final key = _keys.putIfAbsent(
-        type,
-        () => {
-          'userID': 1,
-          'type': type,
-          'encryptedKey': body['encryptedKey'],
-          'header': body['header'],
-          'createdAt': _nextClock++,
-        },
-      );
-      _writeJson(request.response, key);
-    } else if (path == '/user-entity/entity' && method == 'POST') {
-      final body = await _readJson(request);
-      final id = (body['id'] as String?) ?? 'loc_${_nextId++}';
-      final now = _nextClock++;
-      final entity = {
-        'id': id,
-        'userID': 1,
-        'type': body['type'],
-        'encryptedData': body['encryptedData'],
-        'header': body['header'],
-        'isDeleted': false,
-        'createdAt': now,
-        'updatedAt': now,
-      };
-      _entities[id] = entity;
-      _writeJson(request.response, entity);
-    } else if (path == '/user-entity/entity' && method == 'PUT') {
-      final body = await _readJson(request);
-      final id = body['id'] as String;
-      final existing = _entities[id];
-      if (existing == null) {
-        request.response.statusCode = HttpStatus.notFound;
-      } else {
-        final updated = {
-          ...existing,
-          'encryptedData': body['encryptedData'],
-          'header': body['header'],
-          'isDeleted': false,
-          'updatedAt': _nextClock++,
-        };
-        _entities[id] = updated;
-        _writeJson(request.response, updated);
-      }
-    } else if (path == '/user-entity/entity' && method == 'DELETE') {
-      final id = request.uri.queryParameters['id']!;
-      deletedIds.add(id);
-      final existing = _entities[id];
-      if (existing != null) {
-        _entities[id] = {
-          ...existing,
-          'encryptedData': null,
-          'header': null,
-          'isDeleted': true,
-          'updatedAt': _nextClock++,
-        };
-      }
-      request.response.statusCode = HttpStatus.ok;
-    } else if (path == '/user-entity/entity/diff' && method == 'GET') {
-      final type = request.uri.queryParameters['type']!;
-      final since = int.parse(request.uri.queryParameters['sinceTime']!);
-      final limit = int.parse(request.uri.queryParameters['limit']!);
-      final rows =
-          _entities.values
-              .where(
-                (e) => e['type'] == type && (e['updatedAt'] as int) > since,
-              )
-              .toList()
-            ..sort(
-              (a, b) =>
-                  (a['updatedAt'] as int).compareTo(b['updatedAt'] as int),
-            );
-      _writeJson(request.response, {'diff': rows.take(limit).toList()});
-    } else {
-      request.response.statusCode = HttpStatus.notFound;
-    }
-    await request.response.close();
-  }
-
-  Future<Map<String, dynamic>> _readJson(HttpRequest request) async =>
-      jsonDecode(await utf8.decodeStream(request)) as Map<String, dynamic>;
-
-  void _writeJson(HttpResponse response, Map<String, dynamic> body) {
-    response
-      ..headers.contentType = ContentType.json
-      ..write(jsonEncode(body));
-  }
 }

@@ -28,7 +28,8 @@ async fn run(museum: &Museum) -> TestResult {
         .ok_or("expected location wrapped key to be returned")?;
 
     let (listed, _) = list(&owner, Some(&key)).await?;
-    assert_eq!(listed, [created.stored.clone()]);
+    assert_eq!(created.stored.user_id, owner.user_id);
+    assert_eq!(listed, std::slice::from_ref(&created.stored));
 
     let work = LocationTag {
         name: "Work".to_owned(),
@@ -37,6 +38,7 @@ async fn run(museum: &Museum) -> TestResult {
         longitude: -122.3972,
     };
     let updated = update(&owner, &created.stored.id, &work, Some(&key)).await?;
+    assert_eq!(updated.stored.user_id, owner.user_id);
     assert_eq!(updated.stored.tag, work);
     assert!(updated.stored.updated_at > created.stored.updated_at);
 

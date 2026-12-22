@@ -1,5 +1,6 @@
 import "package:connectivity_plus/connectivity_plus.dart";
 import "package:ente_photos_platform/ente_photos_platform.dart";
+import "package:flutter/foundation.dart";
 import "package:logging/logging.dart";
 import "package:path_provider/path_provider.dart";
 import "package:photos/core/event_bus.dart";
@@ -39,11 +40,7 @@ class LocationService {
   final EntityService? _entityService;
   EntityService get _entities => _entityService ?? locator.entityService;
 
-  LocationService({EntityService? entityService, bool autoLoadIndex = true})
-    : _entityService = entityService {
-    if (!autoLoadIndex) {
-      return;
-    }
+  LocationService() : _entityService = null {
     Connectivity().onConnectivityChanged.listen((connections) {
       if (!connections.any((result) => result != ConnectivityResult.none)) {
         return;
@@ -60,6 +57,10 @@ class LocationService {
     });
   }
 
+  @visibleForTesting
+  LocationService.forTesting(EntityService entityService)
+    : _entityService = entityService;
+
   Future<Iterable<LocalEntity<LocationTag>>> _getStoredLocationTags() async {
     final data = await _entities.getEntities(EntityType.location);
     final tags = <LocalEntity<LocationTag>>[];
@@ -67,6 +68,7 @@ class LocationService {
       try {
         final stored = rust_tags.decodeLocationTag(
           id: entity.id,
+          entityOwnerId: entity.ownerID,
           data: entity.data,
           updatedAt: entity.updatedAt,
         );
@@ -75,8 +77,6 @@ class LocationService {
             LocationTag(
               name: stored.tag.name,
               radius: stored.tag.radius,
-              aSquare: 0,
-              bSquare: 0,
               centerPoint: Location(
                 latitude: stored.tag.latitude,
                 longitude: stored.tag.longitude,
@@ -248,14 +248,16 @@ class LocationService {
           id: written.stored.id,
           type: EntityType.location,
           data: written.data,
-          ownerID: 0,
+          ownerID: written.stored.userId,
           updatedAt: written.stored.updatedAt,
         ),
         wrappedKey: written.wrappedKey,
       );
+      _entities.syncEntities().ignore();
       Bus.instance.fire(LocationTagUpdatedEvent(LocTagEventType.add));
     } catch (e, s) {
       _logger.severe("Failed to add location tag", e, s);
+      rethrow;
     }
   }
 
@@ -339,11 +341,12 @@ class LocationService {
           id: written.stored.id,
           type: EntityType.location,
           data: written.data,
-          ownerID: 0,
+          ownerID: written.stored.userId,
           updatedAt: written.stored.updatedAt,
         ),
         wrappedKey: written.wrappedKey,
       );
+      _entities.syncEntities().ignore();
       final updatedLocationTag = locationTagEntity.item.copyWith(
         centerPoint: centerPoint,
         radius: radius,
