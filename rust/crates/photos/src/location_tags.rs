@@ -1,5 +1,4 @@
 use ente_core::Session;
-use ente_location::Coordinate;
 use ente_user_entity::{EntityType, WrappedKey, diff_all_live};
 use serde_json::{Value, json};
 
@@ -23,16 +22,6 @@ pub struct LocationTag {
     pub longitude: f64,
 }
 
-impl LocationTag {
-    pub fn center(&self) -> Coordinate {
-        Coordinate::new(self.latitude, self.longitude)
-    }
-
-    pub fn contains(&self, point: Coordinate) -> bool {
-        point.is_within_radius_km(self.center(), self.radius)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredLocationTag {
     pub id: String,
@@ -48,7 +37,7 @@ pub struct WrittenLocationTag {
     pub wrapped_key: Option<WrappedKey>,
 }
 
-pub fn encode(tag: &LocationTag) -> Result<String> {
+fn encode(tag: &LocationTag) -> Result<String> {
     validate(tag)?;
     let scale = 1.0 / tag.latitude.to_radians().cos();
     let a = (tag.radius * scale) / KILOMETERS_PER_DEGREE;
@@ -271,12 +260,5 @@ mod tests {
         ] {
             assert!(encode(&tag).is_err(), "{tag:?}");
         }
-    }
-
-    #[test]
-    fn contains_checks_radius_via_ente_location() {
-        let tag = sample();
-        assert!(tag.contains(Coordinate::new(37.7749, -122.4194)));
-        assert!(!tag.contains(Coordinate::new(34.0522, -118.2437)));
     }
 }
