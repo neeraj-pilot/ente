@@ -8,7 +8,11 @@ pub mod discover;
 pub mod face_clustering;
 pub mod files;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod library_sharing;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod location;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod location_tags;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod memories;
 pub mod metadata;

@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:photos/core/error-reporting/super_logging.dart';
 import 'package:photos/core/errors.dart';
 import 'package:photos/src/rust/api/ml_db_api.dart';
+import 'package:photos/src/rust/api/user_entity_api.dart';
 import 'package:photos/src/rust/third_party/ente_frb_lib/contacts.dart';
 
 void main() {
@@ -41,6 +42,12 @@ void main() {
         ),
         isTrue,
       );
+      expect(
+        SuperLogging.shouldSkipSentry(
+          const UserEntityError_Network(message: 'tcp connect error'),
+        ),
+        isTrue,
+      );
     });
 
     test('keeps non-network Rust errors reportable', () {
@@ -65,6 +72,18 @@ void main() {
       expect(
         SuperLogging.shouldSkipSentry(
           const MlDbError_Forbidden(message: 'HTTP 403 at /files/data/fetch'),
+        ),
+        isFalse,
+      );
+      expect(
+        SuperLogging.shouldSkipSentry(
+          const UserEntityError_Other(message: 'HTTP 500'),
+        ),
+        isFalse,
+      );
+      expect(
+        SuperLogging.shouldSkipSentry(
+          const UserEntityError_InvalidInput(message: 'invalid tag'),
         ),
         isFalse,
       );
