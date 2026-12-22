@@ -219,6 +219,7 @@
         "rust/crates/photos/**",
         "rust/crates/space/**",
         "rust/crates/test-support/**",
+        "rust/crates/user-entity/**",
         "rust/crates/vecdb/**",
         "server/**",
         "web/**"

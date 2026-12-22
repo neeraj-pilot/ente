@@ -5,16 +5,19 @@ use flutter_rust_bridge::frb;
 #[frb(non_opaque)]
 pub enum UserEntityError {
     Conflict,
+    Network { message: String },
     Other { message: String },
 }
 
 impl From<ente_user_entity::Error> for UserEntityError {
     fn from(error: ente_user_entity::Error) -> Self {
+        let message = ente_core::error::chain(&error);
         match error {
             ente_user_entity::Error::Conflict => Self::Conflict,
-            other => Self::Other {
-                message: ente_core::error::chain(&other),
-            },
+            ente_user_entity::Error::Http(ente_core::http::Error::Network(_)) => {
+                Self::Network { message }
+            }
+            _ => Self::Other { message },
         }
     }
 }

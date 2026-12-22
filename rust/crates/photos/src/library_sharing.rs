@@ -4,7 +4,7 @@ use ente_core::Session;
 use ente_user_entity::{EntityType, WrappedKey, diff_all_live};
 use serde_json::{Value, json};
 
-pub const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 1;
 const WRITE_ATTEMPTS: usize = 2;
 
 #[derive(Debug, thiserror::Error)]
@@ -73,7 +73,7 @@ pub fn entity_id(owner_user_id: i64, recipient_user_id: i64) -> String {
     format!("ls_{owner_user_id}_{recipient_user_id}")
 }
 
-pub fn encode(config: &Config) -> String {
+fn encode(config: &Config) -> String {
     json!({
         "version": SCHEMA_VERSION,
         "recipientUserID": config.recipient_user_id,
@@ -137,7 +137,7 @@ pub fn decode(
     })
 }
 
-pub fn merge(base: Option<&Config>, desired: &Config, remote: &Config) -> Config {
+fn merge(base: Option<&Config>, desired: &Config, remote: &Config) -> Config {
     let empty = BTreeSet::new();
     let base_added = base.map_or(&empty, |b| &b.added_automatically);
     let base_unshared = base.map_or(&empty, |b| &b.unshared_before);
