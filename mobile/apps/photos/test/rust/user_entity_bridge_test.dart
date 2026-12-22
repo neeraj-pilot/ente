@@ -8,6 +8,8 @@ import 'package:photos/gateways/entity/models/type.dart';
 import 'package:photos/models/collection/collection.dart';
 import 'package:photos/services/entity_service.dart';
 import 'package:photos/services/library_sharing_store.dart';
+import 'package:photos/src/rust/api/user_entity_api.dart'
+    show UserEntityError_Network;
 import 'package:photos/src/rust/frb_generated.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite_async/sqlite_async.dart';
@@ -168,6 +170,14 @@ void main() {
           expect(merged.updatedAt, greaterThan(remoteSaved.updatedAt));
         },
       );
+
+      test('reports an unreachable server as a network error', () async {
+        await server.close(force: true);
+        await expectLater(
+          service.syncEntity(EntityType.location),
+          throwsA(isA<UserEntityError_Network>()),
+        );
+      });
     },
     skip: library.isEmpty
         ? 'Set ENTE_PHOTOS_FRB_LIBRARY to run against Rust'
