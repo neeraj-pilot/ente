@@ -5,6 +5,7 @@ import "package:ente_strings/ente_strings.dart";
 import "package:material_ui/material_ui.dart";
 import "package:photos/core/configuration.dart";
 import "package:photos/models/selected_files.dart";
+import "package:photos/service_locator.dart";
 
 class ActionBarWidget extends StatelessWidget {
   const ActionBarWidget({
@@ -27,14 +28,18 @@ class ActionBarWidget extends StatelessWidget {
               (file) => file.ownerID == null || file.ownerID == currentUserID,
             )
             .length;
-        final summary = ownedCount == selectedFiles.files.length
-            ? context.strings.selectedPhotos(count: selectedFiles.files.length)
+        final selectedCount = selectedFiles.files.length;
+        final allOwned = ownedCount == selectedCount;
+        final summary = allOwned
+            ? context.strings.selectedPhotos(count: selectedCount)
             : context.strings.selectedPhotosWithYours(
-                count: selectedFiles.files.length,
+                count: selectedCount,
                 yourCount: ownedCount,
               );
         return SelectionControlChip(
-          label: selectedFiles.files.length.toString(),
+          label: flagService.internalUser && !allOwned
+              ? "$selectedCount (i $ownedCount yours)"
+              : selectedCount.toString(),
           semanticLabel: "${context.strings.cancel}, $summary",
           icon: const HugeIcon(
             icon: HugeIcons.strokeRoundedCancel01,
