@@ -327,26 +327,16 @@ fn page(entities: Vec<RawEntity>, since: i64, limit: u16) -> Result<RawDiffPage>
         return Err(Error::InvalidDiff("entity is not newer than the cursor"));
     }
     let has_more = entities.len() >= usize::from(limit);
-    let cursor = next_cursor(&entities, since, has_more)?;
+    let cursor = entities
+        .iter()
+        .map(|entity| entity.updated_at)
+        .max()
+        .unwrap_or(since);
     Ok(RawDiffPage {
         entities,
         cursor,
         has_more,
     })
-}
-
-#[cfg(any(feature = "gzip", test))]
-fn next_cursor(entities: &[RawEntity], since: i64, has_more: bool) -> Result<i64> {
-    let Some(newest) = entities.iter().map(|entity| entity.updated_at).max() else {
-        return Ok(since);
-    };
-    if !has_more {
-        return Ok(newest);
-    }
-    if entities.iter().all(|entity| entity.updated_at == newest) {
-        return Err(Error::InvalidDiff("a full page shares one timestamp"));
-    }
-    Ok(newest - 1)
 }
 
 #[cfg(feature = "gzip")]
@@ -609,21 +599,29 @@ mod tests {
     }
 
     #[test]
-    fn full_page_rereads_newest_timestamp() {
-        let entities = (1..=500)
+    fn full_or_tied_page_advances_to_newest() {
+        let full = (1..=500)
             .map(|stamp| tombstone(&stamp.to_string(), stamp))
             .collect();
-        let diff = page(entities, 0, 500).unwrap();
+        let diff = page(full, 0, 500).unwrap();
         assert!(diff.has_more);
-        assert_eq!(diff.cursor, 499);
-    }
+        assert_eq!(diff.cursor, 500);
 
-    #[test]
-    fn full_page_sharing_one_timestamp_fails() {
-        let entities = (0..500)
+        let over_limit_tied = (1..=499)
+            .chain([1000, 1000])
+            .enumerate()
+            .map(|(index, stamp)| tombstone(&index.to_string(), stamp))
+            .collect();
+        let diff = page(over_limit_tied, 0, 500).unwrap();
+        assert!(diff.has_more);
+        assert_eq!(diff.cursor, 1000);
+
+        let single_timestamp = (0..500)
             .map(|index| tombstone(&index.to_string(), 7))
             .collect();
-        assert!(matches!(page(entities, 0, 500), Err(Error::InvalidDiff(_))));
+        let diff = page(single_timestamp, 0, 500).unwrap();
+        assert!(diff.has_more);
+        assert_eq!(diff.cursor, 7);
     }
 
     #[test]
