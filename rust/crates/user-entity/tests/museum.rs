@@ -38,7 +38,7 @@ async fn run(museum: &Museum) -> TestResult {
     assert_eq!(saved_loc.entity.data, location_json);
 
     let loc_page = diff(&owner, EntityType::Location, 0, 500, None).await?;
-    assert_eq!(loc_page.updated, [saved_loc.entity.clone()]);
+    assert_eq!(loc_page.updated, std::slice::from_ref(&saved_loc.entity));
     assert!(loc_page.deleted.is_empty());
     assert_eq!(loc_page.wrapped_key, Some(first.wrapped.clone()));
 
