@@ -246,6 +246,39 @@ void main() {
       await _settleToast(tester);
     });
 
+    testWidgets('mixed ownership deletes only own files', (tester) async {
+      final ownFile = _file(generatedID: 7, uploadedID: 17);
+      final sharedFile = _file(generatedID: 8, uploadedID: 18, ownerID: 2);
+      final selectedFiles = SelectedFiles()..selectAll({ownFile, sharedFile});
+      List<EnteFile>? deletedFiles;
+
+      await _pumpDeleteSheet(
+        tester,
+        selectedFiles: selectedFiles,
+        split: FilesSplit(
+          pendingUploads: const [],
+          ownedByCurrentUser: [ownFile],
+          ownedByOtherUsers: [sharedFile],
+        ),
+        deleteFromRemoteOnlyOverride: (context, files) async {
+          deletedFiles = List.of(files);
+        },
+      );
+
+      expect(
+        find.textContaining("(i) 1 owned by others won't be deleted"),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('Delete from Ente'));
+      await tester.pumpAndSettle();
+
+      expect(deletedFiles, [ownFile]);
+      expect(selectedFiles.files, isEmpty);
+
+      await _settleToast(tester);
+    });
+
     testWidgets(
       'local gallery mode deletes device files without showing a confirmation sheet',
       (tester) async {
