@@ -158,17 +158,13 @@ pub async fn write(
         ));
     }
     let id = entity_id(session.user_id, desired.recipient_user_id);
+    let resolved =
+        ente_user_entity::get_or_create_key(session, EntityType::LibraryShare, cached_key).await?;
+    let key = Some(&resolved.wrapped);
     let data = encode(desired);
     let first = match base {
         None => {
-            ente_user_entity::create(
-                session,
-                EntityType::LibraryShare,
-                Some(&id),
-                &data,
-                cached_key,
-            )
-            .await
+            ente_user_entity::create(session, EntityType::LibraryShare, Some(&id), &data, key).await
         }
         Some((_, expected_updated_at)) => {
             ente_user_entity::update(
@@ -177,13 +173,14 @@ pub async fn write(
                 &id,
                 &data,
                 Some(expected_updated_at),
-                cached_key,
+                key,
             )
             .await
         }
     };
     match first {
-        Ok(saved) => {
+        Ok(mut saved) => {
+            saved.wrapped_key = cached_key.is_none().then_some(resolved.wrapped);
             return Ok(WrittenConfig {
                 saved,
                 config: desired.clone(),
@@ -193,8 +190,7 @@ pub async fn write(
         Err(error) => return Err(error.into()),
     }
 
-    let (mut live, discovered_key) =
-        diff_all_live(session, EntityType::LibraryShare, cached_key).await?;
+    let (mut live, _) = diff_all_live(session, EntityType::LibraryShare, key).await?;
     let Some(remote_entity) = live.remove(&id) else {
         return Err(Error::Conflict);
     };
@@ -212,12 +208,12 @@ pub async fn write(
         &id,
         &merged_data,
         Some(remote_entity.updated_at),
-        cached_key.or(discovered_key.as_ref()),
+        key,
     )
     .await
     {
         Ok(mut saved) => {
-            saved.wrapped_key = discovered_key;
+            saved.wrapped_key = cached_key.is_none().then_some(resolved.wrapped);
             Ok(WrittenConfig {
                 saved,
                 config: merged,

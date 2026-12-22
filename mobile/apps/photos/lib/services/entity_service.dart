@@ -14,6 +14,11 @@ import "package:photos/src/rust/api/user_entity_api.dart" as rust;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:synchronized/synchronized.dart';
 
+class _AccountChangedError extends StateError {
+  _AccountChangedError()
+    : super('The active account changed during an entity operation');
+}
+
 class EntityService {
   final _logger = Logger((EntityService).toString());
   final SharedPreferences _prefs;
@@ -73,9 +78,17 @@ class EntityService {
 
   Future<void> waitForPendingWrites() => _localWrites.synchronized(() {});
 
+  bool _isCurrent(Session session) {
+    try {
+      return identical(loginIdentity(session), loginIdentity(_session()));
+    } on StateError {
+      return false;
+    }
+  }
+
   void _requireCurrent(Session session) {
-    if (!identical(loginIdentity(session), loginIdentity(_session()))) {
-      throw StateError('The active account changed during an entity operation');
+    if (!_isCurrent(session)) {
+      throw _AccountChangedError();
     }
   }
 
@@ -144,11 +157,18 @@ class EntityService {
   }
 
   Future<void> syncEntities() async {
+    final Session session;
     try {
-      final session = _session();
+      session = _session();
+    } on StateError {
+      return;
+    }
+    try {
       await _remoteToLocalSync(session, EntityType.location);
       await _remoteToLocalSync(session, EntityType.cgroup);
       await _remoteToLocalSync(session, EntityType.smartAlbum);
+    } on _AccountChangedError {
+      return;
     } catch (e) {
       _logger.severe("Failed to sync entities", e);
     }
@@ -164,6 +184,7 @@ class EntityService {
   Future<int> _remoteToLocalSync(Session session, EntityType type) async {
     var fetched = 0;
     while (true) {
+      _requireCurrent(session);
       final page = await rust.diff(
         session: session,
         entityType: _rustType(type),
