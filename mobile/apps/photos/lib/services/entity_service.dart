@@ -14,7 +14,6 @@ import "package:photos/src/rust/api/user_entity_api.dart" as rust;
 import 'package:shared_preferences/shared_preferences.dart';
 
 class EntityService {
-  static const int fetchLimit = 500;
   final _logger = Logger((EntityService).toString());
   final SharedPreferences _prefs;
   final Session Function() _session;
@@ -150,7 +149,6 @@ class EntityService {
         session: _session(),
         entityType: _rustType(type),
         since: lastSyncTime,
-        limit: fetchLimit,
         cachedKey: _cachedKey(type),
       );
       if (page.updated.isEmpty && page.deleted.isEmpty) {

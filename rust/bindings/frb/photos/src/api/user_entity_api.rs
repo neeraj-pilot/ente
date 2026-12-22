@@ -26,7 +26,6 @@ pub enum _EntityType {
     SmartAlbum,
     Memory,
     Contact,
-    Space,
     LibraryShare,
 }
 
@@ -81,17 +80,9 @@ pub async fn diff(
     session: &Session,
     entity_type: EntityType,
     since: i64,
-    limit: u16,
     cached_key: Option<WrappedKey>,
 ) -> Result<DiffPage, UserEntityError> {
-    Ok(ente_user_entity::diff(
-        session.as_ref(),
-        entity_type,
-        since,
-        limit,
-        cached_key.as_ref(),
-    )
-    .await?)
+    Ok(ente_user_entity::diff(session.as_ref(), entity_type, since, cached_key.as_ref()).await?)
 }
 
 pub async fn create(
