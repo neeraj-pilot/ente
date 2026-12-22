@@ -176,7 +176,7 @@ async fn resolve_write_key(
 #[serde(rename_all = "camelCase")]
 struct RawEntity {
     id: String,
-    #[serde(default, rename = "userID")]
+    #[serde(rename = "userID")]
     user_id: i64,
     encrypted_data: Option<String>,
     header: Option<String>,
@@ -460,19 +460,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn raw_entity_defaults_omitted_user_id() {
-        let entity: RawEntity = serde_json::from_value(json!({
-            "id": "p1",
-            "encryptedData": "abc",
-            "header": "def",
-            "isDeleted": false,
-            "updatedAt": 12
-        }))
-        .unwrap();
-        assert_eq!(entity.user_id, 0);
-    }
-
     #[tokio::test]
     async fn update_maps_409_to_conflict() {
         let mut server = Server::new_async().await;
@@ -558,7 +545,7 @@ mod tests {
             .with_status(200)
             .with_body(
                 json!({
-                    "diff": [{"id": "p1", "isDeleted": true, "updatedAt": 5}]
+                    "diff": [{"id": "p1", "userID": 7, "isDeleted": true, "updatedAt": 5}]
                 })
                 .to_string(),
             )
@@ -583,7 +570,7 @@ mod tests {
             .with_status(200)
             .with_body(
                 json!({
-                    "diff": [{"id": "p2", "encryptedData": "abc", "header": "def", "isDeleted": false, "updatedAt": 6}]
+                    "diff": [{"id": "p2", "userID": 7, "encryptedData": "abc", "header": "def", "isDeleted": false, "updatedAt": 6}]
                 })
                 .to_string(),
             )
@@ -670,7 +657,7 @@ mod tests {
             .with_body(
                 json!({
                     "diff": [
-                        {"id": "e1", "isDeleted": true, "updatedAt": 501},
+                        {"id": "e1", "userID": 7, "isDeleted": true, "updatedAt": 501},
                         {
                             "id": "e501",
                             "userID": 7,
