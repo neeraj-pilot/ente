@@ -6,15 +6,15 @@ mod session;
 use crate::{AccountsClient, AccountsClientConfig, DEFAULT_API_ORIGIN};
 use authentication::{Checkpoint, Target};
 use credentials::Credentials;
-use ente_core::{b64, urls::normalize_api_origin};
+use ente_core::{b64, http, urls::normalize_api_origin};
 pub use registry::{Item, PendingSignup, SavedLogin};
 use registry::{Record, Registry};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 pub use authentication::{Authentication, AuthenticationStep, Request};
-pub use session::Reader;
+pub use session::{Reader, SessionLease, WriteCommit};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -79,6 +79,23 @@ impl Revocation {
 struct Writer {
     attempt: Option<Uuid>,
     pending_pauses: HashSet<Uuid>,
+    credential_cancels: HashMap<Uuid, http::CancelToken>,
+    to_cancel: Vec<http::CancelToken>,
+}
+
+impl Writer {
+    fn credential_cancel(&mut self, credential_id: Uuid) -> http::CancelToken {
+        self.credential_cancels
+            .entry(credential_id)
+            .or_default()
+            .clone()
+    }
+
+    fn cancel_credential(&mut self, credential_id: Uuid) {
+        if let Some(cancel) = self.credential_cancels.remove(&credential_id) {
+            self.to_cancel.push(cancel);
+        }
+    }
 }
 
 pub struct LoginStore {
@@ -99,19 +116,33 @@ impl LoginStore {
     }
 
     fn access<T>(&self, f: impl FnOnce(&mut Registry, &mut Writer) -> Result<T>) -> Result<T> {
-        let mut writer = self.writer.lock().map_err(|_| Error::Invalid)?;
-        let storage = self.storage.as_ref();
-        let mut index = Registry::load(storage)?;
-        if !writer.pending_pauses.is_empty() {
-            for login in &mut index.logins {
-                login.paused |= writer.pending_pauses.contains(&login.credential_id);
-            }
-            if index.commit(storage).is_ok() {
-                writer.pending_pauses.clear();
-            }
+        let (result, to_cancel) = {
+            let mut writer = self.writer.lock().map_err(|_| Error::Invalid)?;
+            let storage = self.storage.as_ref();
+            let result = (|| {
+                let mut index = Registry::load(storage)?;
+                if !writer.pending_pauses.is_empty() {
+                    let mut changed = false;
+                    for login in &mut index.logins {
+                        if !login.paused && writer.pending_pauses.contains(&login.credential_id) {
+                            login.paused = true;
+                            changed = true;
+                            writer.cancel_credential(login.credential_id);
+                        }
+                    }
+                    if !changed || index.commit(storage).is_ok() {
+                        writer.pending_pauses.clear();
+                    }
+                }
+                index.sweep(storage);
+                f(&mut index, &mut writer)
+            })();
+            (result, std::mem::take(&mut writer.to_cancel))
+        };
+        for cancel in to_cancel {
+            cancel.cancel();
         }
-        index.sweep(storage);
-        f(&mut index, &mut writer)
+        result
     }
 
     pub fn snapshot(&self) -> Result<Snapshot> {
@@ -166,27 +197,35 @@ impl LoginStore {
     pub fn logout(&self, id: Uuid) -> Result<Option<Revocation>> {
         self.access(|index, writer| {
             let storage = self.storage.as_ref();
-            let revocation = if let Some(s) = index.signup.take_if(|s| s.id == id) {
-                index.cleanup.push(Item::Signup(id));
-                s.checkpoint(storage)
-                    .ok()
-                    .and_then(|c| self.revocation(index, &s.server, s.user_id, c.signup.token()))
-            } else {
-                let pos = index
-                    .logins
-                    .iter()
-                    .position(|l| l.id == id)
-                    .ok_or(Error::Invalid)?;
-                let old = index.logins.remove(pos);
-                index.cleanup.push(Item::Login(old.credential_id));
-                if index.selected == Some(id) {
-                    index.selected = None;
-                }
-                old.credentials(storage)
-                    .ok()
-                    .and_then(|c| self.revocation(index, &old.server, old.user_id, &c.token))
-            };
+            let (retired_credential, revocation) =
+                if let Some(s) = index.signup.take_if(|s| s.id == id) {
+                    index.cleanup.push(Item::Signup(id));
+                    let revocation = s.checkpoint(storage).ok().and_then(|c| {
+                        self.revocation(index, &s.server, s.user_id, c.signup.token())
+                    });
+                    (None, revocation)
+                } else {
+                    let pos = index
+                        .logins
+                        .iter()
+                        .position(|l| l.id == id)
+                        .ok_or(Error::Invalid)?;
+                    let old = index.logins.remove(pos);
+                    let old_credential = old.credential_id;
+                    index.cleanup.push(Item::Login(old_credential));
+                    if index.selected == Some(id) {
+                        index.selected = None;
+                    }
+                    let revocation = old
+                        .credentials(storage)
+                        .ok()
+                        .and_then(|c| self.revocation(index, &old.server, old.user_id, &c.token));
+                    (Some(old_credential), revocation)
+                };
             index.commit(storage)?;
+            if let Some(credential_id) = retired_credential {
+                writer.cancel_credential(credential_id);
+            }
             writer.attempt = None;
             index.sweep(storage);
             Ok(revocation)
@@ -196,6 +235,7 @@ impl LoginStore {
     fn publish(
         &self,
         index: &mut Registry,
+        writer: &mut Writer,
         value: &Credentials,
         target: Target,
     ) -> Result<Vec<Revocation>> {
@@ -218,13 +258,18 @@ impl LoginStore {
             paused: false,
         };
         let mut next = index.clone();
-        let old = if let Some(previous) = next.logins.iter_mut().find(|l| l.id == id) {
-            next.cleanup.push(Item::Login(previous.credential_id));
-            std::mem::replace(previous, login).credentials(storage).ok()
-        } else {
-            next.logins.push(login);
-            None
-        };
+        let (replaced_credential, old) =
+            if let Some(previous) = next.logins.iter_mut().find(|l| l.id == id) {
+                let previous_credential = previous.credential_id;
+                next.cleanup.push(Item::Login(previous_credential));
+                (
+                    Some(previous_credential),
+                    std::mem::replace(previous, login).credentials(storage).ok(),
+                )
+            } else {
+                next.logins.push(login);
+                (None, None)
+            };
         if !matches!(target, Target::Login { .. }) {
             next.selected = Some(id);
         }
@@ -252,6 +297,9 @@ impl LoginStore {
             credentials: value,
         };
         index.publish(storage, Item::Login(credential_id), &record, next)?;
+        if let Some(previous_credential) = replaced_credential {
+            writer.cancel_credential(previous_credential);
+        }
         let mut revoke = Vec::new();
         if let Some(old) = old {
             revoke.extend(self.revocation(index, &old.server, old.user_id, &old.token));

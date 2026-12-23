@@ -1,5 +1,8 @@
 use std::future::Future;
-use std::sync::{PoisonError, RwLock};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 #[cfg(target_arch = "wasm32")]
@@ -43,6 +46,178 @@ pub enum Error {
 
     #[error(transparent)]
     Parse(ParseError),
+
+    #[error("Request cancelled")]
+    Cancelled,
+}
+
+pub trait AsHttpError {
+    fn as_http_error(&self) -> Option<&Error>;
+}
+
+impl AsHttpError for Error {
+    fn as_http_error(&self) -> Option<&Error> {
+        Some(self)
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct CancelToken(Arc<CancelState>);
+
+#[derive(Default, Debug)]
+struct CancelState {
+    cancelled: AtomicBool,
+    inner: Mutex<CancelInner>,
+}
+
+#[derive(Default, Debug)]
+struct CancelInner {
+    next_id: usize,
+    wakers: Vec<(usize, Waker)>,
+    children: Vec<Weak<CancelState>>,
+}
+
+impl CancelToken {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn child(&self) -> Self {
+        let child = Self::new();
+        self.attach_child(&child);
+        child
+    }
+
+    pub fn combine(first: &Self, second: &Self) -> Self {
+        let child = Self::new();
+        first.attach_child(&child);
+        second.attach_child(&child);
+        child
+    }
+
+    fn attach_child(&self, child: &Self) {
+        let already_cancelled = {
+            let mut inner = self.0.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.is_cancelled() {
+                true
+            } else {
+                inner.children.retain(|weak| weak.strong_count() > 0);
+                inner.children.push(Arc::downgrade(&child.0));
+                false
+            }
+        };
+        if already_cancelled {
+            child.cancel();
+        }
+    }
+
+    pub fn cancel(&self) {
+        if self.0.cancelled.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (wakers, children) = {
+            let mut inner = self.0.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                std::mem::take(&mut inner.wakers),
+                std::mem::take(&mut inner.children),
+            )
+        };
+        for (_, waker) in wakers {
+            waker.wake();
+        }
+        for child in children {
+            if let Some(state) = child.upgrade() {
+                Self(state).cancel();
+            }
+        }
+    }
+
+    pub fn cancelled(&self) -> Cancelled {
+        Cancelled {
+            state: Arc::clone(&self.0),
+            waiter_id: None,
+        }
+    }
+}
+
+pub struct Cancelled {
+    state: Arc<CancelState>,
+    waiter_id: Option<usize>,
+}
+
+impl Future for Cancelled {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.state.cancelled.load(Ordering::Acquire) {
+            self.waiter_id = None;
+            return Poll::Ready(());
+        }
+        let mut inner = self
+            .state
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.state.cancelled.load(Ordering::Acquire) {
+            drop(inner);
+            self.waiter_id = None;
+            return Poll::Ready(());
+        }
+        let waker = cx.waker().clone();
+        if let Some(id) = self.waiter_id
+            && let Some((_, existing)) = inner.wakers.iter_mut().find(|(slot, _)| *slot == id)
+        {
+            *existing = waker;
+            return Poll::Pending;
+        }
+        let id = inner.next_id;
+        inner.next_id = inner.next_id.wrapping_add(1);
+        inner.wakers.push((id, waker));
+        drop(inner);
+        self.waiter_id = Some(id);
+        Poll::Pending
+    }
+}
+
+impl Drop for Cancelled {
+    fn drop(&mut self) {
+        if let Some(id) = self.waiter_id.take() {
+            let mut inner = self
+                .state
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            inner.wakers.retain(|(slot, _)| *slot != id);
+        }
+    }
+}
+
+async fn race_cancel<T, Fut: Future<Output = T>>(
+    cancel: Option<&CancelToken>,
+    future: Fut,
+) -> Option<T> {
+    let Some(cancel) = cancel else {
+        return Some(future.await);
+    };
+    if cancel.is_cancelled() {
+        return None;
+    }
+    let mut future = std::pin::pin!(future);
+    let mut cancelled = std::pin::pin!(cancel.cancelled());
+    std::future::poll_fn(|cx| {
+        if cancelled.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        if let Poll::Ready(value) = future.as_mut().poll(cx) {
+            return Poll::Ready(Some(value));
+        }
+        Poll::Pending
+    })
+    .await
 }
 
 #[derive(Error, Debug)]
@@ -76,6 +251,21 @@ impl Error {
         }
     }
 
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Error::Cancelled)
+    }
+
+    pub fn is_auth_token_invalid(&self) -> bool {
+        matches!(
+            self,
+            Error::Api {
+                status: 401,
+                code,
+                ..
+            } if code == "AUTH_TOKEN_INVALID"
+        )
+    }
+
     pub fn is_retryable(&self) -> bool {
         match self {
             // reqwest also reports interrupted bodies as decoding errors.
@@ -83,7 +273,7 @@ impl Error {
             Error::Http { status, .. } | Error::Api { status, .. } => {
                 *status == 429 || *status >= 500
             }
-            Error::Parse(_) => false,
+            Error::Parse(_) | Error::Cancelled => false,
         }
     }
 }
@@ -118,6 +308,7 @@ pub fn client_builder() -> reqwest::ClientBuilder {
 pub struct Http {
     client: reqwest::Client,
     api_client: reqwest::Client,
+    cancel: Option<CancelToken>,
 }
 
 impl Http {
@@ -138,7 +329,20 @@ impl Http {
         #[cfg(target_arch = "wasm32")]
         let api_client = client.clone();
 
-        Ok(Http { client, api_client })
+        Ok(Http {
+            client,
+            api_client,
+            cancel: None,
+        })
+    }
+
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    pub fn cancel_token(&self) -> Option<&CancelToken> {
+        self.cancel.as_ref()
     }
 
     pub fn get(&self, url: &str) -> RequestBuilder {
@@ -162,7 +366,10 @@ impl Http {
     }
 
     fn request(&self, method: Method, url: &str) -> RequestBuilder {
-        RequestBuilder(self.client.request(method, url))
+        RequestBuilder {
+            inner: self.client.request(method, url),
+            cancel: self.cancel.clone(),
+        }
     }
 }
 
@@ -264,6 +471,57 @@ impl Api {
         &self.http
     }
 
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.http = self.http.with_cancel(cancel);
+        self
+    }
+
+    pub fn cancel_token(&self) -> Option<&CancelToken> {
+        self.http.cancel_token()
+    }
+
+    pub async fn retry<T, F, Fut>(&self, operation: F) -> Result<T, Error>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, Error>>,
+    {
+        retry_cancellable(self.cancel_token(), RetryProfile::Interactive, operation).await
+    }
+
+    pub async fn retry_with_profile<T, F, Fut>(
+        &self,
+        profile: RetryProfile,
+        operation: F,
+    ) -> Result<T, Error>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, Error>>,
+    {
+        retry_cancellable(self.cancel_token(), profile, operation).await
+    }
+
+    pub async fn retry_if<T, E, F, Fut>(
+        &self,
+        profile: RetryProfile,
+        operation: F,
+        should_retry: impl Fn(&E) -> bool,
+        on_cancelled: impl Fn() -> E,
+    ) -> Result<T, E>
+    where
+        E: std::fmt::Display,
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, E>>,
+    {
+        retry_if_cancellable(
+            self.cancel_token(),
+            profile,
+            operation,
+            should_retry,
+            on_cancelled,
+        )
+        .await
+    }
+
     pub fn set_auth(&self, auth: Option<Auth>) {
         *self.auth.write().unwrap_or_else(PoisonError::into_inner) = auth;
     }
@@ -315,70 +573,109 @@ impl Api {
         if let Some(auth) = &*self.auth.read().unwrap_or_else(PoisonError::into_inner) {
             builder = auth.apply(builder);
         }
-        RequestBuilder(builder)
+        RequestBuilder {
+            inner: builder,
+            cancel: self.http.cancel.clone(),
+        }
     }
 }
 
 #[must_use = "a request is only sent when you call send()"]
-pub struct RequestBuilder(reqwest::RequestBuilder);
+pub struct RequestBuilder {
+    inner: reqwest::RequestBuilder,
+    cancel: Option<CancelToken>,
+}
 
 impl RequestBuilder {
     pub fn query<Q: Serialize + ?Sized>(self, query: &Q) -> Self {
-        Self(self.0.query(query))
+        Self {
+            inner: self.inner.query(query),
+            cancel: self.cancel,
+        }
     }
 
     pub fn header(self, name: &str, value: &str) -> Self {
-        Self(self.0.header(name, value))
+        Self {
+            inner: self.inner.header(name, value),
+            cancel: self.cancel,
+        }
     }
 
     pub fn json<B: Serialize + ?Sized>(self, body: &B) -> Self {
-        Self(self.0.json(body))
+        Self {
+            inner: self.inner.json(body),
+            cancel: self.cancel,
+        }
     }
 
     pub fn body(self, body: Vec<u8>) -> Self {
-        Self(self.0.body(body))
+        Self {
+            inner: self.inner.body(body),
+            cancel: self.cancel,
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
     pub fn credentials_include(self) -> Self {
-        Self(self.0.fetch_credentials_include())
+        Self {
+            inner: self.inner.fetch_credentials_include(),
+            cancel: self.cancel,
+        }
     }
 
     pub async fn send(self) -> Result<Response, Error> {
-        Ok(Response(self.0.send().await?))
+        let response = race_cancel(self.cancel.as_ref(), self.inner.send())
+            .await
+            .ok_or(Error::Cancelled)??;
+        Ok(Response {
+            inner: response,
+            cancel: self.cancel,
+        })
     }
 }
 
 #[derive(Debug)]
-pub struct Response(reqwest::Response);
+pub struct Response {
+    inner: reqwest::Response,
+    cancel: Option<CancelToken>,
+}
 
 impl Response {
     pub fn status(&self) -> u16 {
-        self.0.status().as_u16()
+        self.inner.status().as_u16()
     }
 
     pub fn headers(&self) -> &reqwest::header::HeaderMap {
-        self.0.headers()
+        self.inner.headers()
     }
 
     pub fn error_for_status(self) -> Result<SuccessResponse, Error> {
-        if self.0.status().is_success() {
-            Ok(SuccessResponse(self.0))
+        if self.inner.status().is_success() {
+            Ok(SuccessResponse {
+                inner: self.inner,
+                cancel: self.cancel,
+            })
         } else {
             Err(Error::Http {
-                status: self.0.status().as_u16(),
-                path: self.0.url().path().to_owned(),
+                status: self.inner.status().as_u16(),
+                path: self.inner.url().path().to_owned(),
             })
         }
     }
 
     pub async fn error_for_code(self) -> Result<SuccessResponse, Error> {
-        if self.0.status().is_success() {
-            return Ok(SuccessResponse(self.0));
+        if self.inner.status().is_success() {
+            return Ok(SuccessResponse {
+                inner: self.inner,
+                cancel: self.cancel,
+            });
         }
         let status = self.status();
-        let path = self.0.url().path().to_owned();
-        match serde_json::from_slice::<ApiErrorEnvelope>(&self.0.bytes().await?) {
+        let path = self.inner.url().path().to_owned();
+        let body = race_cancel(self.cancel.as_ref(), self.inner.bytes())
+            .await
+            .ok_or(Error::Cancelled)??;
+        match serde_json::from_slice::<ApiErrorEnvelope>(&body) {
             Ok(envelope) => Err(Error::Api {
                 status,
                 path,
@@ -391,52 +688,86 @@ impl Response {
 }
 
 #[derive(Debug)]
-pub struct SuccessResponse(reqwest::Response);
+pub struct SuccessResponse {
+    inner: reqwest::Response,
+    cancel: Option<CancelToken>,
+}
 
 impl SuccessResponse {
     pub fn headers(&self) -> &reqwest::header::HeaderMap {
-        self.0.headers()
+        self.inner.headers()
     }
 
     pub async fn json<T: DeserializeOwned>(self) -> Result<T, Error> {
-        serde_json::from_slice(&self.0.bytes().await?).map_err(|e| Error::Parse(ParseError(e)))
+        let body = race_cancel(self.cancel.as_ref(), self.inner.bytes())
+            .await
+            .ok_or(Error::Cancelled)??;
+        serde_json::from_slice(&body).map_err(|e| Error::Parse(ParseError(e)))
     }
 
     pub async fn text(self) -> Result<String, Error> {
-        Ok(self.0.text().await?)
+        let text = race_cancel(self.cancel.as_ref(), self.inner.text())
+            .await
+            .ok_or(Error::Cancelled)??;
+        Ok(text)
     }
 
     pub async fn bytes(self) -> Result<Vec<u8>, Error> {
-        Ok(self.0.bytes().await?.into())
+        let body = race_cancel(self.cancel.as_ref(), self.inner.bytes())
+            .await
+            .ok_or(Error::Cancelled)??;
+        Ok(body.into())
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 mod body_stream {
+    use std::future::Future;
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
     use bytes::Bytes;
     use futures_core::Stream;
 
-    use super::{Error, SuccessResponse};
+    use super::{Cancelled, Error, SuccessResponse};
 
     impl SuccessResponse {
         pub fn bytes_stream(self) -> impl Stream<Item = Result<Bytes, Error>> + Send {
-            BytesStream(Box::pin(self.0.bytes_stream()))
+            BytesStream {
+                inner: Box::pin(self.inner.bytes_stream()),
+                cancelled: self.cancel.map(|token| token.cancelled()),
+                done: false,
+            }
         }
     }
 
-    struct BytesStream(Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>);
+    struct BytesStream {
+        inner: Pin<Box<dyn Stream<Item = reqwest::Result<Bytes>> + Send>>,
+        cancelled: Option<Cancelled>,
+        done: bool,
+    }
 
     impl Stream for BytesStream {
         type Item = Result<Bytes, Error>;
 
         fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-            self.0
-                .as_mut()
-                .poll_next(cx)
-                .map(|chunk| chunk.map(|chunk| chunk.map_err(Error::from)))
+            if self.done {
+                return Poll::Ready(None);
+            }
+            if let Some(cancelled) = self.cancelled.as_mut()
+                && Pin::new(cancelled).poll(cx).is_ready()
+            {
+                self.done = true;
+                return Poll::Ready(Some(Err(Error::Cancelled)));
+            }
+            match self.inner.as_mut().poll_next(cx) {
+                Poll::Ready(None) => {
+                    self.done = true;
+                    Poll::Ready(None)
+                }
+                Poll::Ready(Some(chunk)) => Poll::Ready(Some(chunk.map_err(Error::from))),
+                Poll::Pending => Poll::Pending,
+            }
         }
     }
 }
@@ -485,6 +816,25 @@ where
     retry_with_delays(&profile.delays(), operation).await
 }
 
+pub async fn retry_cancellable<T, F, Fut>(
+    cancel: Option<&CancelToken>,
+    profile: RetryProfile,
+    operation: F,
+) -> Result<T, Error>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, Error>>,
+{
+    retry_operation_cancellable(
+        cancel,
+        &profile.delays(),
+        operation,
+        Error::is_retryable,
+        || Error::Cancelled,
+    )
+    .await
+}
+
 pub async fn retry_if<T, E, F, Fut>(
     profile: RetryProfile,
     operation: F,
@@ -496,6 +846,28 @@ where
     Fut: Future<Output = Result<T, E>>,
 {
     retry_operation(&profile.delays(), operation, should_retry).await
+}
+
+pub async fn retry_if_cancellable<T, E, F, Fut>(
+    cancel: Option<&CancelToken>,
+    profile: RetryProfile,
+    operation: F,
+    should_retry: impl Fn(&E) -> bool,
+    on_cancelled: impl Fn() -> E,
+) -> Result<T, E>
+where
+    E: std::fmt::Display,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    retry_operation_cancellable(
+        cancel,
+        &profile.delays(),
+        operation,
+        should_retry,
+        on_cancelled,
+    )
+    .await
 }
 
 async fn retry_with_delays<T, F, Fut>(delays: &[Duration], mut operation: F) -> Result<T, Error>
@@ -524,6 +896,39 @@ where
                 Some(delay) => {
                     log::warn!("retrying in {delay:?}: {error}");
                     sleep(*delay).await;
+                }
+                None => return Err(error),
+            },
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+async fn retry_operation_cancellable<T, E, F, Fut>(
+    cancel: Option<&CancelToken>,
+    delays: &[Duration],
+    mut operation: F,
+    should_retry: impl Fn(&E) -> bool,
+    on_cancelled: impl Fn() -> E,
+) -> Result<T, E>
+where
+    E: std::fmt::Display,
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, E>>,
+{
+    let mut delays = delays.iter();
+    loop {
+        let Some(outcome) = race_cancel(cancel, operation()).await else {
+            return Err(on_cancelled());
+        };
+        match outcome {
+            Ok(value) => return Ok(value),
+            Err(error) if should_retry(&error) => match delays.next() {
+                Some(delay) => {
+                    log::warn!("retrying in {delay:?}: {error}");
+                    if race_cancel(cancel, sleep(*delay)).await.is_none() {
+                        return Err(on_cancelled());
+                    }
                 }
                 None => return Err(error),
             },
@@ -1025,5 +1430,101 @@ mod tests {
 
         assert_eq!(err.status_code(), Some(500));
         mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn cancel_token_interrupts_background_retry_sleep_immediately() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Instant;
+
+        let mut server = Server::new_async().await;
+        let mock = server
+            .mock("GET", "/x")
+            .with_status(500)
+            .expect(1)
+            .create_async()
+            .await;
+
+        let cancel = CancelToken::new();
+        let api = api(&server, None).with_cancel(cancel.clone());
+        let entered_sleep = Arc::new(tokio::sync::Notify::new());
+        let attempts = Arc::new(AtomicUsize::new(0));
+
+        let notify_after_attempt = Arc::clone(&entered_sleep);
+        let cancel_trigger = cancel.clone();
+        let trigger = tokio::spawn(async move {
+            notify_after_attempt.notified().await;
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            cancel_trigger.cancel();
+        });
+
+        let start = Instant::now();
+        let api_ref = &api;
+        let attempts_in_op = Arc::clone(&attempts);
+        let notify_in_op = Arc::clone(&entered_sleep);
+        let err = api_ref
+            .retry_with_profile(RetryProfile::Background, || {
+                let attempts_in_op = Arc::clone(&attempts_in_op);
+                let notify_in_op = Arc::clone(&notify_in_op);
+                async move {
+                    attempts_in_op.fetch_add(1, Ordering::SeqCst);
+                    let result = async {
+                        api_ref
+                            .get("/x")
+                            .send()
+                            .await?
+                            .error_for_status()?
+                            .text()
+                            .await
+                    }
+                    .await;
+                    notify_in_op.notify_one();
+                    result
+                }
+            })
+            .await
+            .unwrap_err();
+        trigger.await.unwrap();
+
+        assert!(err.is_cancelled(), "expected Cancelled, got {err:?}");
+        assert!(!err.is_retryable());
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "background retry sleep was not interrupted promptly: {:?}",
+            start.elapsed()
+        );
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn cancel_token_drops_waiters_without_leaking() {
+        let token = CancelToken::new();
+        for _ in 0..64 {
+            let result = race_cancel(Some(&token), async { 42 }).await;
+            assert_eq!(result, Some(42));
+        }
+        let inner = token.0.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        assert!(inner.wakers.is_empty());
+    }
+
+    #[test]
+    fn cancel_token_combine_propagates_and_isolates_siblings() {
+        let a = CancelToken::new();
+        let b = CancelToken::new();
+        let combined = CancelToken::combine(&a, &b);
+        let sibling = b.child();
+
+        assert!(!combined.is_cancelled());
+        assert!(!sibling.is_cancelled());
+
+        a.cancel();
+        assert!(combined.is_cancelled());
+        assert!(!b.is_cancelled());
+        assert!(!sibling.is_cancelled());
+
+        // Combining with an already-cancelled parent yields a cancelled child immediately.
+        let immediate = CancelToken::combine(&a, &b);
+        assert!(immediate.is_cancelled());
     }
 }

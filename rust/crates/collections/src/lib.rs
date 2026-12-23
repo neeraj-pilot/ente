@@ -221,6 +221,15 @@ pub enum Error {
     InvalidPage(&'static str),
 }
 
+impl ente_core::http::AsHttpError for Error {
+    fn as_http_error(&self) -> Option<&ente_core::http::Error> {
+        match self {
+            Self::Http(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

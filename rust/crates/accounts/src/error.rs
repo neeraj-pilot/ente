@@ -139,3 +139,12 @@ impl From<b64::DecodeError> for Error {
         Error::Decode(err.to_string())
     }
 }
+
+impl http::AsHttpError for Error {
+    fn as_http_error(&self) -> Option<&http::Error> {
+        match self {
+            Self::Http(error) => Some(error),
+            _ => None,
+        }
+    }
+}

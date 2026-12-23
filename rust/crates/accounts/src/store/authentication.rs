@@ -1,4 +1,6 @@
-use super::{Credentials, Error, Item, LoginStore, PendingSignup, Registry, Result, endpoint};
+use super::{
+    Credentials, Error, Item, LoginStore, PendingSignup, Registry, Result, Writer, endpoint,
+};
 use crate::{
     AccountsClient,
     login::{LoginFlow, LoginStep},
@@ -272,7 +274,7 @@ impl Authentication {
             }
             self.check(attempt, index, writer)?;
             let step = result?;
-            attempt.persist(index)?;
+            attempt.persist(index, writer)?;
             Ok(step)
         })
     }
@@ -315,11 +317,11 @@ impl Authentication {
 }
 
 impl Attempt {
-    fn persist(&mut self, index: &mut Registry) -> Result<()> {
+    fn persist(&mut self, index: &mut Registry, writer: &mut Writer) -> Result<()> {
         let store = &self.store;
         match &self.flow {
             Flow::Save { credentials, .. } => {
-                for old in store.publish(index, credentials, self.target)? {
+                for old in store.publish(index, writer, credentials, self.target)? {
                     tokio::spawn(async move {
                         let _ = old.revoke().await;
                     });
