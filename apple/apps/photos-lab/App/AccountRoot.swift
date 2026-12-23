@@ -5,6 +5,7 @@ import SwiftUI
 struct AccountRoot: View {
     @Environment(\.entePalette) private var palette
     @ObservedObject var account: AccountModel
+    @ObservedObject var gallery: LocalGalleryModel
     @Binding var theme: ThemeMode
 
     var body: some View {
@@ -13,7 +14,8 @@ struct AccountRoot: View {
                 if account.showsNewRecoveryKey {
                     NewRecoveryKey(account: account, login: login).id(login.id)
                 } else {
-                    AccountHome(account: account, login: login, theme: $theme).id(login.id)
+                    AccountHome(account: account, gallery: gallery, login: login, theme: $theme)
+                        .id(login.id)
                 }
             } else if account.hasAccounts {
                 AccountChooser(account: account)

@@ -79,7 +79,6 @@ internal object Strings {
     const val showRecoveryKey = "Show recovery key"
     const val shareRecoveryKey = "Share recovery key"
     const val recoveryKeyUnavailable = "Could not show recovery key"
-    const val devicePasscodeRequired = "Make sure a device passcode is set and try again."
 
     const val finishSignup = "Finish creating your account"
     const val resumeSignup = "Resume signup"
@@ -111,4 +110,8 @@ internal object Strings {
     const val saveAccountFailed = "Unable to save your account on this device. Please try again."
     const val savedAccountsDamaged = "The saved accounts could not be decrypted."
     const val savedAccountsUnavailable = "Unable to access the saved accounts. Please try again."
+
+    const val connectPhotos = "Connect device photos"
+    const val syncPhotos = "Sync"
+    const val openSettings = "Open Settings"
 }

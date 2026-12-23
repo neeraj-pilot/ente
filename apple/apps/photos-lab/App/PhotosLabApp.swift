@@ -5,11 +5,18 @@ import SwiftUI
 
 @main
 struct PhotosLabApp: App {
-    @StateObject private var account = AccountModel(
-        store: makeLoginStore(), server: ProcessInfo.processInfo.environment["ENTE_API_ORIGIN"])
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var account: AccountModel
+    @StateObject private var gallery: LocalGalleryModel
     @AppStorage("appearance") private var theme = ThemeMode.system
 
     init() {
+        installAbortPanicHook()
+        let loginStore = Self.makeLoginStore()
+        let server = ProcessInfo.processInfo.environment["ENTE_API_ORIGIN"]
+        _account = StateObject(wrappedValue: AccountModel(store: loginStore, server: server))
+        _gallery = StateObject(wrappedValue: LocalGalleryModel())
+
         let title = UIFont.preferredFont(forTextStyle: .largeTitle)
         let heavy = title.fontDescriptor
             .addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: UIFont.Weight.heavy]])
@@ -37,11 +44,19 @@ struct PhotosLabApp: App {
     var body: some Scene {
         WindowGroup {
             EnteTheme(app: .photos) {
-                AccountRoot(account: account, theme: $theme)
+                AccountRoot(account: account, gallery: gallery, theme: $theme)
             }
             .onAppear { show(theme) }
             .onChange(of: theme) { show($0, fade: 0.3) }
-            .task { if account.snapshot == nil { await account.restore() } }
+            .onChange(of: scenePhase) { phase in
+                if phase == .active {
+                    gallery.handleForegroundResume()
+                }
+            }
+            .task {
+                gallery.startObserving()
+                if account.snapshot == nil { await account.restore() }
+            }
         }
     }
 
