@@ -20,7 +20,7 @@ final class BindingTests: XCTestCase {
         let localStore = try LocalGalleryRoots.openLocalGalleryStore(baseURL: tempDir)
         let identity = localStore.identity()
         XCTAssertFalse(identity.storeId.isEmpty)
-        XCTAssertEqual(identity.schemaVersion, 3)
+        XCTAssertEqual(identity.schemaVersion, 1)
 
         let ticket = try localStore.beginScan(
             scopeKey: "ios:main",

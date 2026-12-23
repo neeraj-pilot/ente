@@ -36,7 +36,7 @@ class BindingTest {
                 RustLocalGalleryStore.openOrReset(File(tempDir, "local_gallery.db").absolutePath)
             val id = store.identity()
             assertTrue(id.storeId.isNotEmpty())
-            assertEquals(3L, id.schemaVersion)
+            assertEquals(1L, id.schemaVersion)
 
             val ticket =
                 store.beginScan(

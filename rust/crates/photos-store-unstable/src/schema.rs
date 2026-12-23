@@ -3,13 +3,14 @@ use uuid::Uuid;
 
 use crate::{Error, LocalStoreIdentity, Result};
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 1;
 
 const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS local_library_meta (
     singleton       INTEGER PRIMARY KEY CHECK (singleton = 1),
     store_id        TEXT NOT NULL,
     schema_version  INTEGER NOT NULL,
+    ddl_hash        TEXT NOT NULL,
     next_change_seq INTEGER NOT NULL DEFAULT 1
 );
 
@@ -159,8 +160,18 @@ pub fn configure_connection(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn ddl_hash() -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in DDL.as_bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
 pub fn init_or_validate(conn: &mut Connection) -> Result<LocalStoreIdentity> {
     configure_connection(conn)?;
+    let expected_hash = ddl_hash();
 
     let has_meta: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_library_meta')",
@@ -169,24 +180,34 @@ pub fn init_or_validate(conn: &mut Connection) -> Result<LocalStoreIdentity> {
     )?;
 
     if has_meta {
-        let existing: Option<(String, i64)> = conn
+        let has_ddl_hash: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('local_library_meta') WHERE name = 'ddl_hash')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_ddl_hash {
+            return Err(Error::SchemaResetRequired {
+                reason: "missing ddl_hash column".to_owned(),
+            });
+        }
+        let existing: Option<(String, i64, String)> = conn
             .query_row(
-                "SELECT store_id, schema_version FROM local_library_meta WHERE singleton = 1",
+                "SELECT store_id, schema_version, ddl_hash FROM local_library_meta WHERE singleton = 1",
                 [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        if let Some((store_id, found)) = existing {
-            if found != SCHEMA_VERSION {
+        if let Some((store_id, found_version, found_hash)) = existing {
+            if found_version != SCHEMA_VERSION || found_hash != expected_hash {
                 return Err(Error::SchemaResetRequired {
-                    found,
-                    expected: SCHEMA_VERSION,
+                    reason: format!(
+                        "found version {found_version} ({found_hash}), expected {SCHEMA_VERSION} ({expected_hash})"
+                    ),
                 });
             }
-            conn.execute_batch(DDL)?;
             return Ok(LocalStoreIdentity {
                 store_id,
-                schema_version: found,
+                schema_version: found_version,
             });
         }
     }
@@ -195,9 +216,9 @@ pub fn init_or_validate(conn: &mut Connection) -> Result<LocalStoreIdentity> {
     tx.execute_batch(DDL)?;
     let store_id = Uuid::new_v4().to_string();
     tx.execute(
-        "INSERT INTO local_library_meta (singleton, store_id, schema_version, next_change_seq) \
-         VALUES (1, ?1, ?2, 1)",
-        (&store_id, SCHEMA_VERSION),
+        "INSERT INTO local_library_meta (singleton, store_id, schema_version, ddl_hash, next_change_seq) \
+         VALUES (1, ?1, ?2, ?3, 1)",
+        (&store_id, SCHEMA_VERSION, &expected_hash),
     )?;
     tx.commit()?;
 

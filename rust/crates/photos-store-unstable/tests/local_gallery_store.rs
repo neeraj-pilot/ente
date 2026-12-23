@@ -1016,3 +1016,54 @@ fn captures_ios_playback_bursts_favorites_and_android_raw_jpeg_lineage() -> Test
     );
     Ok(())
 }
+
+#[test]
+fn ddl_hash_mismatch_and_legacy_meta_trigger_schema_reset() -> TestResult {
+    let dir = tempdir()?;
+    let db_path = dir.path().join("local_gallery.db");
+
+    let store = LocalGalleryStore::open(&db_path)?;
+    let original_id = store.identity();
+    assert_eq!(original_id.schema_version, 1);
+    drop(store);
+
+    // Mutating ddl_hash simulates any DDL change during -unstable development.
+    let conn = rusqlite::Connection::open(&db_path)?;
+    conn.execute(
+        "UPDATE local_library_meta SET ddl_hash = '0000000000000000' WHERE singleton = 1",
+        [],
+    )?;
+    drop(conn);
+
+    assert!(matches!(
+        LocalGalleryStore::open(&db_path),
+        Err(Error::SchemaResetRequired { .. })
+    ));
+    let reset = LocalGalleryStore::open_or_reset(&db_path)?;
+    assert_ne!(reset.identity().store_id, original_id.store_id);
+    assert_eq!(reset.identity().schema_version, 1);
+    drop(reset);
+
+    // Legacy pre-ddl_hash DB on disk also triggers SchemaResetRequired and resets cleanly.
+    let legacy_path = dir.path().join("legacy_local_gallery.db");
+    let legacy = rusqlite::Connection::open(&legacy_path)?;
+    legacy.execute_batch(
+        "CREATE TABLE local_library_meta (
+             singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+             store_id TEXT NOT NULL,
+             schema_version INTEGER NOT NULL,
+             next_change_seq INTEGER NOT NULL DEFAULT 1
+         );
+         INSERT INTO local_library_meta VALUES (1, 'old-store', 2, 1);",
+    )?;
+    drop(legacy);
+
+    assert!(matches!(
+        LocalGalleryStore::open(&legacy_path),
+        Err(Error::SchemaResetRequired { .. })
+    ));
+    let rebuilt = LocalGalleryStore::open_or_reset(&legacy_path)?;
+    assert_ne!(rebuilt.identity().store_id, "old-store");
+    assert_eq!(rebuilt.identity().schema_version, 1);
+    Ok(())
+}

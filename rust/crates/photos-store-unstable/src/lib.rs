@@ -24,8 +24,8 @@ pub enum Error {
     Sqlite(#[from] rusqlite::Error),
     #[error("local store lock poisoned")]
     LockPoisoned,
-    #[error("local store schema mismatch: found version {found}, expected {expected}")]
-    SchemaResetRequired { found: i64, expected: i64 },
+    #[error("local store schema mismatch: {reason}")]
+    SchemaResetRequired { reason: String },
     #[error("stale scan or visibility epoch for scope {scope_key}")]
     StaleScan { scope_key: String },
     #[error("invalid scan asset locator: {0}")]
