@@ -11,9 +11,13 @@ pub mod replica;
 mod rewind;
 mod similar;
 
-use std::{cmp::Ordering, io::Seek, path::Path};
+use std::{
+    cmp::Ordering,
+    io::{Seek, Write},
+    path::Path,
+};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Local, Offset, TimeZone};
 use ente_core::Session;
 use ente_location::Coordinate;
@@ -507,7 +511,11 @@ async fn file(
                 output::file(&view)
             }
         }
-        FileCommand::Download { file, output } => {
+        FileCommand::Download {
+            file,
+            output,
+            thumbnail,
+        } => {
             ensure!(
                 !incomplete,
                 "album lookup is incomplete; select an available album with --album before downloading"
@@ -519,23 +527,46 @@ async fn file(
                 .unwrap_or(Path::new("."));
             let mut temporary = tempfile::NamedTempFile::new_in(parent)
                 .with_context(|| format!("cannot prepare download to {}", output.display()))?;
-            files::download(session, file.id, &file.key, &file.header, || {
-                let file = temporary.as_file_mut();
-                file.set_len(0)?;
-                file.rewind()?;
-                file.try_clone()
-            })
-            .await
-            .with_context(|| format!("cannot download file {}", file.id))?;
-            let bytes = temporary.as_file().metadata()?.len();
+            let bytes = if thumbnail {
+                let Some(thumbnail_header) = file.thumbnail_header.as_ref() else {
+                    bail!("file {} has no thumbnail", file.id);
+                };
+                let decrypted =
+                    files::download_thumbnail(session, file.id, &file.key, thumbnail_header)
+                        .await
+                        .with_context(|| {
+                            format!("cannot download thumbnail for file {}", file.id)
+                        })?;
+                temporary.as_file_mut().write_all(&decrypted)?;
+                decrypted.len() as u64
+            } else {
+                files::download(session, file.id, &file.key, &file.header, || {
+                    let file = temporary.as_file_mut();
+                    file.set_len(0)?;
+                    file.rewind()?;
+                    file.try_clone()
+                })
+                .await
+                .with_context(|| format!("cannot download file {}", file.id))?;
+                temporary.as_file().metadata()?.len()
+            };
             temporary
                 .persist_noclobber(&output)
                 .map_err(|error| error.error)
                 .with_context(|| format!("cannot save download to {}", output.display()))?;
+            let message = if thumbnail {
+                format!(
+                    "Downloaded thumbnail for {:?} to {}.",
+                    file.name,
+                    output.display()
+                )
+            } else {
+                format!("Downloaded {:?} to {}.", file.name, output.display())
+            };
             output::action(
                 options.json,
                 &json!({ "id": file.id.to_string(), "output": output.to_string_lossy(), "bytes": bytes }),
-                &format!("Downloaded {:?} to {}.", file.name, output.display()),
+                &message,
             )
         }
     }?;

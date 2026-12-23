@@ -88,11 +88,12 @@ ente photos album list
 ente photos file list --album Holidays
 ente photos file view IMG_0001.jpg
 ente photos file download 1580559962386999 --output ./IMG_0001.jpg
+ente photos file download 1580559962386999 --thumbnail --output ./IMG_0001.thumb.jpg
 ```
 
 Use `file view` to check a photo's date, location, file size and resolution in megapixels without downloading the original.
 
-A file selector is a file ID or an exact name; when several files share a name, the CLI lists the candidates and you pick an ID. Download prints `Downloaded "IMG_0001.jpg" to ./IMG_0001.jpg.` and refuses to overwrite an existing file. A Live Photo downloads as a ZIP archive. Lists show 100 results and then print `Showing first 100 results; use --limit N or --all to see more.` on the terminal.
+A file selector is a file ID or an exact name; when several files share a name, the CLI lists the candidates and you pick an ID. Download prints `Downloaded "IMG_0001.jpg" to ./IMG_0001.jpg.` (or `Downloaded thumbnail for "IMG_0001.jpg" to ./IMG_0001.thumb.jpg.` with `--thumbnail`) and refuses to overwrite an existing file. A Live Photo downloads as a ZIP archive. Lists show 100 results and then print `Showing first 100 results; use --limit N or --all to see more.` on the terminal.
 
 ## Filter and sort files
 

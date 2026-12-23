@@ -1,3 +1,14 @@
+//! Incremental decryption cache for remote collections and files.
+//!
+//! Store callers must follow two invariants:
+//! 1. Persist both `input_hash` and the decryption outcome (`Readable` vs `Unreadable`)
+//!    so callers never mistake a cached unreadable record for readable metadata. Pass
+//!    `None` instead of `CachedInput::Unreadable` when retrying previously unreadable rows.
+//! 2. Always persist the returned envelope fields (`updation_time`, metadata versions,
+//!    `file_decryption_header`, and `thumbnail_decryption_header`) even when `metadata`
+//!    is `Metadata::Cached(_)`, because those unencrypted envelope fields are intentionally
+//!    excluded from `input_hash`.
+
 use ente_collections::client::EncryptedMetadata;
 use ente_core::{
     Session, b64,
@@ -30,8 +41,62 @@ impl ente_core::http::AsHttpError for Error {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CachedInput<'a> {
+    Readable(&'a str),
+    Unreadable(&'a str),
+}
+
+impl<'a> CachedInput<'a> {
+    fn input_hash(self) -> &'a str {
+        match self {
+            Self::Readable(hash) | Self::Unreadable(hash) => hash,
+        }
+    }
+
+    fn outcome(self) -> CachedOutcome {
+        match self {
+            Self::Readable(_) => CachedOutcome::Readable,
+            Self::Unreadable(_) => CachedOutcome::Unreadable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CachedOutcome {
+    Readable,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CollectionEnvelope {
+    pub updation_time: i64,
+    pub magic_metadata_version: Option<i64>,
+    pub pub_magic_metadata_version: Option<i64>,
+    pub shared_magic_metadata_version: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEnvelope<'a> {
+    pub updation_time: i64,
+    pub file_decryption_header: &'a str,
+    pub thumbnail_decryption_header: Option<&'a str>,
+    pub magic_metadata_version: Option<i64>,
+    pub pub_magic_metadata_version: Option<i64>,
+}
+
+pub struct CollectionSync {
+    pub metadata: Metadata,
+    pub envelope: CollectionEnvelope,
+}
+
+pub struct FileSync<'a> {
+    pub metadata: Metadata,
+    pub envelope: FileEnvelope<'a>,
+}
+
 pub enum Metadata {
-    Cached,
+    Cached(CachedOutcome),
     Opened {
         input_hash: String,
         key: Key,
@@ -46,8 +111,8 @@ pub enum Metadata {
 pub fn collection(
     session: &Session,
     remote: &RemoteCollection,
-    cached_hash: Option<&str>,
-) -> Result<Metadata, Error> {
+    cached: Option<CachedInput<'_>>,
+) -> Result<CollectionSync, Error> {
     let parent_key = if remote.owner.id == session.user_id {
         session.master_key.as_bytes().as_slice()
     } else {
@@ -67,16 +132,34 @@ pub fn collection(
         "pubMagicMetadata": encrypted(remote.pub_magic_metadata.as_ref()),
         "sharedMagicMetadata": encrypted(remote.shared_magic_metadata.as_ref()),
     });
-    decode(input, parent_key, cached_hash, || {
+    let metadata = decode(input, parent_key, cached, || {
         collections::decrypt(remote, session).map_err(Into::into)
+    })?;
+    Ok(CollectionSync {
+        metadata,
+        envelope: CollectionEnvelope {
+            updation_time: remote.updation_time,
+            magic_metadata_version: remote
+                .magic_metadata
+                .as_ref()
+                .and_then(EncryptedMetadata::version),
+            pub_magic_metadata_version: remote
+                .pub_magic_metadata
+                .as_ref()
+                .and_then(EncryptedMetadata::version),
+            shared_magic_metadata_version: remote
+                .shared_magic_metadata
+                .as_ref()
+                .and_then(EncryptedMetadata::version),
+        },
     })
 }
 
-pub fn file(
+pub fn file<'a>(
     collection_key: &Key,
-    remote: &RemoteFile,
-    cached_hash: Option<&str>,
-) -> Result<Metadata, Error> {
+    remote: &'a RemoteFile,
+    cached: Option<CachedInput<'_>>,
+) -> Result<FileSync<'a>, Error> {
     let input = json!({
         "encryptedKey": remote.encrypted_key,
         "keyDecryptionNonce": remote.key_decryption_nonce,
@@ -87,8 +170,24 @@ pub fn file(
         "magicMetadata": encrypted(remote.magic_metadata.as_ref()),
         "pubMagicMetadata": encrypted(remote.pub_magic_metadata.as_ref()),
     });
-    decode(input, collection_key.as_bytes(), cached_hash, || {
+    let metadata = decode(input, collection_key.as_bytes(), cached, || {
         files::decrypt(remote, collection_key)
+    })?;
+    Ok(FileSync {
+        metadata,
+        envelope: FileEnvelope {
+            updation_time: remote.updation_time,
+            file_decryption_header: &remote.file.decryption_header,
+            thumbnail_decryption_header: remote.thumbnail_decryption_header(),
+            magic_metadata_version: remote
+                .magic_metadata
+                .as_ref()
+                .and_then(EncryptedMetadata::version),
+            pub_magic_metadata_version: remote
+                .pub_magic_metadata
+                .as_ref()
+                .and_then(EncryptedMetadata::version),
+        },
     })
 }
 
@@ -99,7 +198,7 @@ fn encrypted(metadata: Option<&EncryptedMetadata>) -> Option<Value> {
 fn decode(
     input: Value,
     parent_key: &[u8],
-    cached_hash: Option<&str>,
+    cached: Option<CachedInput<'_>>,
     decrypt: impl FnOnce() -> Result<(Key, Documents), files::Error>,
 ) -> Result<Metadata, Error> {
     let input_hash = b64::encode(&hash::hash(
@@ -108,8 +207,10 @@ fn decode(
         Some(parent_key),
     )?);
 
-    if cached_hash == Some(&input_hash) {
-        return Ok(Metadata::Cached);
+    if let Some(cached) = cached
+        && cached.input_hash() == input_hash
+    {
+        return Ok(Metadata::Cached(cached.outcome()));
     }
     match decrypt() {
         Ok((key, documents)) => Ok(Metadata::Opened {
