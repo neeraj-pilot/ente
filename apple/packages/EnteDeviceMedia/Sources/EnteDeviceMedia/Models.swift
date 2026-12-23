@@ -171,6 +171,45 @@ public struct DeviceAsset: Sendable, Codable, Hashable {
     public let addedDate: Date?
 
     public var revisionStamp: String {
+        Self.makeRevisionStamp(
+            modificationDate: modificationDate,
+            hasAdjustments: hasAdjustments,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight,
+            mediaType: mediaType,
+            subtypes: subtypes
+        )
+    }
+
+    static func revisionStamp(for asset: PHAsset) -> String {
+        let subtypes = DeviceMediaSubtypes(photoKitSubtypes: asset.mediaSubtypes)
+        let mediaType: DeviceMediaType
+        switch asset.mediaType {
+        case .image:
+            mediaType = subtypes.contains(.livePhoto) ? .livePhoto : .image
+        case .video:
+            mediaType = .video
+        default:
+            mediaType = .other
+        }
+        return makeRevisionStamp(
+            modificationDate: asset.modificationDate,
+            hasAdjustments: asset.hasAdjustments,
+            pixelWidth: asset.pixelWidth,
+            pixelHeight: asset.pixelHeight,
+            mediaType: mediaType,
+            subtypes: subtypes
+        )
+    }
+
+    private static func makeRevisionStamp(
+        modificationDate: Date?,
+        hasAdjustments: Bool,
+        pixelWidth: Int,
+        pixelHeight: Int,
+        mediaType: DeviceMediaType,
+        subtypes: DeviceMediaSubtypes
+    ) -> String {
         let modMillis = modificationDate.map {
             Int64(($0.timeIntervalSince1970 * 1000.0).rounded())
         }
@@ -258,7 +297,9 @@ public struct DeviceAsset: Sendable, Codable, Hashable {
                 canEditContent: asset.canPerform(.content),
                 canEditProperties: asset.canPerform(.properties)
             ),
-            adjustmentFormatIdentifier: asset.adjustmentFormatIdentifier,
+            // Reading PHAsset.adjustmentFormatIdentifier faults an un-prefetched CoreData/XPC
+            // property set (~940 us/asset, ~20s for 11k assets on iPhone 13 Pro / iOS 26.4).
+            adjustmentFormatIdentifier: nil,
             playbackStyle: PlaybackStyle(asset.playbackStyle),
             addedDate: Self.readAddedDate(asset)
         )
@@ -408,8 +449,11 @@ public struct AssetDetails: Sendable, Hashable {
 
     public let originalFilename: String?
     public let caption: Caption
+    public let adjustmentFormatIdentifier: String?
 
     init(asset: PHAsset) {
+        self.adjustmentFormatIdentifier =
+            asset.hasAdjustments ? asset.adjustmentFormatIdentifier : nil
         #if compiler(>=6.4)
             if #available(iOS 27.0, *) {
                 let metadata = asset.extendedMetadata
