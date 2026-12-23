@@ -39,6 +39,9 @@ public class LoginStore(
             DeviceStorage(context.applicationContext, packageName),
         )
 
+    public val rustStore: RustLoginStore
+        get() = accounts
+
     public fun authFlow(): RustAuthentication = accounts.authFlow()
 
     public suspend fun snapshot(): AccountSnapshot =

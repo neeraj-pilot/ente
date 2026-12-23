@@ -16,14 +16,29 @@ use uniffi_bindgen::bindings::{self, GenerateOptions, TargetLanguage};
 type DynError = Box<dyn Error>;
 
 struct UniffiCrate<'a> {
+    library_name: &'a str,
     crate_name: &'a str,
-    crate_dir: PathBuf,
+    swift_module: &'a str,
+    swift_imports: &'a [&'a str],
+    library_dir: PathBuf,
+}
+
+impl<'a> UniffiCrate<'a> {
+    fn single(crate_name: &'a str, library_dir: PathBuf) -> Self {
+        Self {
+            library_name: crate_name,
+            crate_name,
+            swift_module: crate_name,
+            swift_imports: &[],
+            library_dir,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
 enum NativeTarget {
     All,
-    Accounts,
+    PhotosLab,
     Ensu,
     Cast,
 }
@@ -49,7 +64,7 @@ fn run() -> Result<(), DynError> {
         Some("native") => {
             let target = match args.next().as_deref() {
                 None => NativeTarget::All,
-                Some("accounts") => NativeTarget::Accounts,
+                Some("photos-lab") => NativeTarget::PhotosLab,
                 Some("ensu") => NativeTarget::Ensu,
                 Some("cast") => NativeTarget::Cast,
                 _ => return Err(usage_error()),
@@ -83,40 +98,57 @@ fn run() -> Result<(), DynError> {
 }
 
 fn usage_error() -> DynError {
-    "usage: cargo codegen <native [accounts|ensu|cast]|frb [auth|photos|locker]|napi>".into()
+    "usage: cargo codegen <native [photos-lab|ensu|cast]|frb [auth|photos|locker]|napi>".into()
 }
 
 fn generate_native(target: NativeTarget) -> Result<(), DynError> {
     let rust_root = rust_root()?;
 
-    if matches!(target, NativeTarget::All | NativeTarget::Accounts) {
+    if matches!(target, NativeTarget::All | NativeTarget::PhotosLab) {
+        let library_dir = rust_root.join("bindings/uniffi/photos-lab-unstable");
+        build_host_library(&library_dir)?;
+
         let accounts = UniffiCrate {
+            library_name: "photos_lab_unstable",
             crate_name: "accounts",
-            crate_dir: rust_root.join("bindings/uniffi/accounts"),
+            swift_module: "EnteAccounts",
+            swift_imports: &[],
+            library_dir: library_dir.clone(),
         };
         let package = "apple/packages/EnteAccounts";
         let ffi = format!("{package}/Bindings/Generated");
-        generate_swift(&accounts, &ffi)?;
+        generate_swift_prebuild(&accounts, &ffi)?;
         let swift = repo_root()?
             .join(package)
             .join("Sources/EnteAccounts/Generated");
         write_generated_gitignore(&swift)?;
         fs::rename(
-            repo_root()?.join(ffi).join("accounts.swift"),
+            repo_root()?.join(&ffi).join("EnteAccounts.swift"),
             swift.join("accounts.swift"),
         )?;
-        generate_kotlin(
+        generate_kotlin_prebuild(
             &accounts,
             "android/packages/accounts-runtime/generated",
             "io/ente/accounts/bindings/accounts.kt",
         )?;
+
+        let photos_lab = UniffiCrate {
+            library_name: "photos_lab_unstable",
+            crate_name: "photos_lab_unstable",
+            swift_module: "photos_lab_unstable",
+            swift_imports: &["EnteAccounts"],
+            library_dir,
+        };
+        generate_swift_prebuild(&photos_lab, "apple/apps/photos-lab/App/Generated")?;
+        generate_kotlin_prebuild(
+            &photos_lab,
+            "android/apps/photos-lab/generated",
+            "io/ente/photos/lab/bindings/photos_lab_unstable.kt",
+        )?;
     }
 
     if matches!(target, NativeTarget::All | NativeTarget::Ensu) {
-        let ensu = UniffiCrate {
-            crate_name: "ensu",
-            crate_dir: rust_root.join("bindings/uniffi/ensu"),
-        };
+        let ensu = UniffiCrate::single("ensu", rust_root.join("bindings/uniffi/ensu"));
         generate_swift(&ensu, "apple/apps/ensu/Ensu/Generated")?;
         generate_kotlin(
             &ensu,
@@ -126,10 +158,7 @@ fn generate_native(target: NativeTarget) -> Result<(), DynError> {
     }
 
     if matches!(target, NativeTarget::All | NativeTarget::Cast) {
-        let cast = UniffiCrate {
-            crate_name: "cast",
-            crate_dir: rust_root.join("bindings/uniffi/cast"),
-        };
+        let cast = UniffiCrate::single("cast", rust_root.join("bindings/uniffi/cast"));
         generate_swift(&cast, "apple/apps/cast/Cast/Generated")?;
         // TODO: Android cast bindings scaffold
         // generate_kotlin(
@@ -143,19 +172,28 @@ fn generate_native(target: NativeTarget) -> Result<(), DynError> {
 }
 
 fn generate_swift(uniffi_crate: &UniffiCrate<'_>, generated_rel: &str) -> Result<(), DynError> {
+    build_host_library(&uniffi_crate.library_dir)?;
+    generate_swift_prebuild(uniffi_crate, generated_rel)
+}
+
+fn generate_swift_prebuild(
+    uniffi_crate: &UniffiCrate<'_>,
+    generated_rel: &str,
+) -> Result<(), DynError> {
     let generated_dir = repo_root()?.join(generated_rel);
     write_generated_gitignore(&generated_dir)?;
 
-    build_host_library(&uniffi_crate.crate_dir)?;
     remove_paths(&swift_generated_paths(
         &generated_dir,
+        uniffi_crate.swift_module,
         uniffi_crate.crate_name,
     ))?;
     generate_bindings(TargetLanguage::Swift, &generated_dir, uniffi_crate)?;
 
     sanitize_generated_swift_bindings(
-        &generated_dir.join(format!("{}.swift", uniffi_crate.crate_name)),
+        &generated_dir.join(format!("{}.swift", uniffi_crate.swift_module)),
         uniffi_crate.crate_name,
+        uniffi_crate.swift_imports,
     )?;
 
     Ok(())
@@ -166,13 +204,21 @@ fn generate_kotlin(
     out_rel: &str,
     generated_rel: &str,
 ) -> Result<(), DynError> {
+    build_host_library(&uniffi_crate.library_dir)?;
+    generate_kotlin_prebuild(uniffi_crate, out_rel, generated_rel)
+}
+
+fn generate_kotlin_prebuild(
+    uniffi_crate: &UniffiCrate<'_>,
+    out_rel: &str,
+    generated_rel: &str,
+) -> Result<(), DynError> {
     let rust_out_dir = repo_root()?.join(out_rel);
     let generated_path = rust_out_dir.join(generated_rel);
     if let Some(bindings_dir) = generated_path.parent() {
         write_generated_gitignore(bindings_dir)?;
     }
 
-    build_host_library(&uniffi_crate.crate_dir)?;
     remove_path(&generated_path)?;
     generate_bindings(TargetLanguage::Kotlin, &rust_out_dir, uniffi_crate)?;
 
@@ -266,27 +312,27 @@ fn generate_frb(target: FrbTarget) -> Result<(), DynError> {
         }
     }
     if apps.contains(&"auth") {
-        let watch = UniffiCrate {
-            crate_name: "ente_auth_watch",
-            crate_dir: rust_root.join("bindings/uniffi/auth-watch"),
-        };
+        let watch = UniffiCrate::single(
+            "ente_auth_watch",
+            rust_root.join("bindings/uniffi/auth-watch"),
+        );
         generate_swift(&watch, "mobile/apps/auth/ios/AuthWatchRust/Generated")?;
         generate_kotlin(
             &watch,
             "mobile/apps/auth/wear/app/src/main/kotlin",
             "io/ente/auth/watch/bindings/ente_auth_watch.kt",
         )?;
-        let autofill = UniffiCrate {
-            crate_name: "ente_auth_autofill_uniffi",
-            crate_dir: rust_root.join("bindings/uniffi/auth-autofill"),
-        };
+        let autofill = UniffiCrate::single(
+            "ente_auth_autofill_uniffi",
+            rust_root.join("bindings/uniffi/auth-autofill"),
+        );
         generate_swift(&autofill, "mobile/apps/auth/ios/AutoFillRust/Generated")?;
     }
     if apps.contains(&"photos") {
-        let notifications = UniffiCrate {
-            crate_name: "ente_notification_uniffi",
-            crate_dir: rust_root.join("bindings/uniffi/notifications"),
-        };
+        let notifications = UniffiCrate::single(
+            "ente_notification_uniffi",
+            rust_root.join("bindings/uniffi/notifications"),
+        );
         generate_swift(
             &notifications,
             "mobile/apps/photos/ios/NotificationServiceExtension/Generated",
@@ -489,9 +535,13 @@ fn build_host_library(crate_dir: &Path) -> Result<(), DynError> {
     )
 }
 
-fn swift_generated_paths(generated_dir: &Path, crate_name: &str) -> [PathBuf; 3] {
+fn swift_generated_paths(
+    generated_dir: &Path,
+    swift_module: &str,
+    crate_name: &str,
+) -> [PathBuf; 3] {
     [
-        generated_dir.join(format!("{crate_name}.swift")),
+        generated_dir.join(format!("{swift_module}.swift")),
         generated_dir.join(format!("{crate_name}FFI.h")),
         generated_dir.join(format!("{crate_name}FFI.modulemap")),
     ]
@@ -525,7 +575,7 @@ fn generate_bindings(
     let source = target_dir()?.join("debug").join(format!(
         "{}{}{}",
         env::consts::DLL_PREFIX,
-        uniffi_crate.crate_name,
+        uniffi_crate.library_name,
         env::consts::DLL_SUFFIX
     ));
     let source = utf8_path(&source)?;
@@ -537,10 +587,10 @@ fn generate_bindings(
         )
     })?;
 
-    env::set_current_dir(&uniffi_crate.crate_dir).map_err(|error| {
+    env::set_current_dir(&uniffi_crate.library_dir).map_err(|error| {
         format!(
             "failed to enter {} before generating bindings: {error}",
-            uniffi_crate.crate_dir.display()
+            uniffi_crate.library_dir.display()
         )
     })?;
 
@@ -567,12 +617,17 @@ fn generate_bindings(
     Ok(())
 }
 
-fn sanitize_generated_swift_bindings(swift_file: &Path, crate_name: &str) -> Result<(), DynError> {
+fn sanitize_generated_swift_bindings(
+    swift_file: &Path,
+    crate_name: &str,
+    swift_imports: &[&str],
+) -> Result<(), DynError> {
     let original = fs::read_to_string(swift_file)
         .map_err(|error| format!("failed to read {}: {error}", swift_file.display()))?;
     let free_call_prefix = format!("try! rustCall {{ uniffi_{crate_name}_fn_free_");
 
     let mut rewritten = String::from("// swift-format-ignore-file\n");
+    let mut inserted_imports = swift_imports.is_empty();
 
     for segment in original.split_inclusive('\n') {
         let line = segment.strip_suffix('\n').unwrap_or(segment);
@@ -589,6 +644,12 @@ fn sanitize_generated_swift_bindings(swift_file: &Path, crate_name: &str) -> Res
             }
         } else {
             rewritten.push_str(segment);
+            if !inserted_imports && trimmed == "import Foundation" {
+                for module in swift_imports {
+                    rewritten.push_str(&format!("import {module}\n"));
+                }
+                inserted_imports = true;
+            }
         }
     }
 

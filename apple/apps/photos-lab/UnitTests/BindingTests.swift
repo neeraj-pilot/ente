@@ -1,0 +1,123 @@
+import EnteAccounts
+import Foundation
+import XCTest
+
+@testable import PhotosLab
+
+final class BindingTests: XCTestCase {
+    func testExternalLoginStoreAndLocalGalleryStoreRoundTrip() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(
+                path: "photos-lab-binding-test-\(UUID().uuidString)",
+                directoryHint: .isDirectory
+            )
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let localDir = try LocalGalleryRoots.ensureLocalDirectory(baseURL: tempDir)
+        let excluded = try localDir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(excluded.isExcludedFromBackup, true)
+
+        let localStore = try LocalGalleryRoots.openLocalGalleryStore(baseURL: tempDir)
+        let identity = localStore.identity()
+        XCTAssertFalse(identity.storeId.isEmpty)
+        XCTAssertEqual(identity.schemaVersion, 2)
+
+        let ticket = try localStore.beginScan(
+            scopeKey: "ios:main",
+            scanId: "scan-1",
+            kind: .full,
+            mediaStoreVersion: nil,
+            nowUs: 1000
+        )
+        let assetA = makeAsset(id: "IOS-A", captureUs: 10_000)
+        let assetB = makeAsset(id: "IOS-B", captureUs: 20_000)
+        let batchReport = try localStore.applyAssetBatch(ticket: ticket, assets: [assetA, assetB])
+        XCTAssertEqual(batchReport.upserted, 2)
+
+        let completeReport = try localStore.completeScan(
+            ticket: ticket,
+            outcome: .fullCompleted(
+                checkpointBlob: Data("tok-1".utf8),
+                unseenPolicy: .markDeletedOrHidden,
+                mediaStoreVersion: nil,
+                androidAlbums: [],
+                completedAtUs: 2000
+            )
+        )
+        XCTAssertTrue(completeReport.checkpointAdvanced)
+
+        let page = try localStore.queryVisiblePage(scopeKey: "ios:main", cursor: nil, limit: 10)
+        XCTAssertEqual(page.items.count, 2)
+        let itemB = try XCTUnwrap(page.items.first { $0.iosLocalId == "IOS-B" })
+        XCTAssertTrue(
+            try localStore.checkAssetVisible(
+                sourceId: itemB.sourceId,
+                expectedVisibilityEpoch: itemB.visibilityEpoch
+            )
+        )
+
+        // Narrowing permission immediately hides B and invalidates delayed preview checks.
+        let newEpoch = try localStore.notifyPermissionNarrowed(scopeKey: "ios:main", nowUs: 3000)
+        XCTAssertEqual(newEpoch, itemB.visibilityEpoch + 1)
+        let quarantined = try localStore.queryVisiblePage(
+            scopeKey: "ios:main", cursor: nil, limit: 10
+        )
+        XCTAssertTrue(quarantined.items.isEmpty)
+        XCTAssertFalse(
+            try localStore.checkAssetVisible(
+                sourceId: itemB.sourceId,
+                expectedVisibilityEpoch: itemB.visibilityEpoch
+            )
+        )
+
+        // Exercise external-type RustLoginStore across the single linked binary.
+        let rustStore = RustLoginStore(
+            package: "io.ente.photos",
+            version: "0.1.0",
+            passkeyRedirect: "ente-cli://passkey",
+            storage: InMemoryAccountStorage()
+        )
+        let selected = try selectedLoginId(store: rustStore)
+        XCTAssertNil(selected)
+    }
+
+    private final class InMemoryAccountStorage: AccountStorage, @unchecked Sendable {
+        func read(item: AccountItem) throws -> Data? { nil }
+        func write(item: AccountItem, bytes: Data) throws {}
+        func remove(item: AccountItem) throws {}
+    }
+
+    private func makeAsset(id: String, captureUs: Int64) -> LocalScannedAsset {
+        LocalScannedAsset(
+            platformKind: .ios,
+            iosLocalId: id,
+            androidIdentity: nil,
+            mediaType: .image,
+            subtypesMask: 0,
+            sourceType: 1,
+            isIcloudShared: false,
+            isHidden: false,
+            captureTimeUs: captureUs,
+            captureTimeSource: .osCapture,
+            displayTimeUs: captureUs,
+            displayTimeSource: .capture,
+            modifiedAtUs: captureUs,
+            addedAtUs: nil,
+            pixelW: 4032,
+            pixelH: 3024,
+            orientation: nil,
+            durationMs: nil,
+            relativePath: nil,
+            mimeType: nil,
+            revisionStamp: "r1",
+            generationModified: nil,
+            burstId: nil,
+            representsBurst: false,
+            hasAdjustments: false,
+            displayName: nil,
+            sizeBytes: nil,
+            cloudId: nil,
+            availability: .available
+        )
+    }
+}

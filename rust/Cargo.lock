@@ -3048,6 +3048,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ente-photos-lab-uniffi-unstable"
+version = "0.0.0"
+dependencies = [
+ "ente-accounts-uniffi",
+ "ente-photos-store-unstable",
+ "thiserror 2.0.21",
+ "uniffi",
+]
+
+[[package]]
 name = "ente-photos-napi"
 version = "0.0.0"
 dependencies = [
@@ -3058,6 +3068,18 @@ dependencies = [
  "napi-build",
  "napi-derive",
  "ort",
+]
+
+[[package]]
+name = "ente-photos-store-unstable"
+version = "0.0.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

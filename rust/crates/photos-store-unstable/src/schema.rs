@@ -1,0 +1,197 @@
+use rusqlite::{Connection, OptionalExtension};
+use uuid::Uuid;
+
+use crate::{Error, LocalStoreIdentity, Result};
+
+pub const SCHEMA_VERSION: i64 = 2;
+
+const DDL: &str = r#"
+CREATE TABLE IF NOT EXISTS local_library_meta (
+    singleton       INTEGER PRIMARY KEY CHECK (singleton = 1),
+    store_id        TEXT NOT NULL,
+    schema_version  INTEGER NOT NULL,
+    next_change_seq INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS local_library_state (
+    scope_key              TEXT PRIMARY KEY,
+    library_epoch          INTEGER NOT NULL DEFAULT 1,
+    visibility_epoch       INTEGER NOT NULL DEFAULT 1,
+    media_store_version    TEXT,
+    checkpoint_blob        BLOB,
+    active_scan_id         TEXT,
+    active_scan_kind       TEXT,
+    last_full_reconcile_at INTEGER,
+    updated_at             INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS local_sources (
+    source_id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    change_seq                INTEGER NOT NULL,
+    scope_key                 TEXT NOT NULL,
+    library_epoch             INTEGER NOT NULL,
+    platform_kind             TEXT NOT NULL,
+    ios_local_id              TEXT,
+    volume_name               TEXT,
+    media_store_id            INTEGER,
+    generation_added          INTEGER,
+    last_seen_scan_id         TEXT,
+    verified_visibility_epoch INTEGER NOT NULL DEFAULT 0,
+    media_type                INTEGER NOT NULL,
+    subtypes_mask             INTEGER NOT NULL DEFAULT 0,
+    source_type               INTEGER NOT NULL DEFAULT 0,
+    is_icloud_shared          INTEGER NOT NULL DEFAULT 0,
+    is_hidden                 INTEGER NOT NULL DEFAULT 0,
+    capture_time_us           INTEGER,
+    capture_time_source       TEXT NOT NULL DEFAULT 'none',
+    display_time_us           INTEGER NOT NULL,
+    display_time_source       TEXT NOT NULL DEFAULT 'first_seen',
+    modified_at_us            INTEGER,
+    added_at_us               INTEGER,
+    pixel_w                   INTEGER,
+    pixel_h                   INTEGER,
+    orientation               INTEGER,
+    duration_ms               INTEGER,
+    relative_path             TEXT,
+    mime_type                 TEXT,
+    revision_stamp            TEXT,
+    generation_modified       INTEGER,
+    burst_id                  TEXT,
+    represents_burst          INTEGER NOT NULL DEFAULT 0,
+    has_adjustments           INTEGER NOT NULL DEFAULT 0,
+    display_name              TEXT,
+    size_bytes                INTEGER,
+    cloud_id                  TEXT,
+    adjustment_hash           TEXT,
+    content_hash              TEXT,
+    image_hash                TEXT,
+    video_hash                TEXT,
+    hash_obs_gen              INTEGER,
+    observation_gen           INTEGER NOT NULL DEFAULT 1,
+    availability              INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ls_ios
+    ON local_sources(library_epoch, ios_local_id)
+    WHERE ios_local_id IS NOT NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ls_android
+    ON local_sources(library_epoch, volume_name, media_store_id, generation_added)
+    WHERE media_store_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_ls_android_id
+    ON local_sources(scope_key, library_epoch, media_store_id)
+    WHERE media_store_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_ls_android_rematch
+    ON local_sources(scope_key, library_epoch, size_bytes, capture_time_us)
+    WHERE media_store_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_ls_change_seq
+    ON local_sources(change_seq);
+
+CREATE INDEX IF NOT EXISTS idx_ls_scope_scan
+    ON local_sources(scope_key, library_epoch, last_seen_scan_id);
+
+CREATE INDEX IF NOT EXISTS idx_ls_timeline
+    ON local_sources(display_time_us DESC, source_id DESC)
+    WHERE availability = 0;
+
+CREATE INDEX IF NOT EXISTS idx_ls_relative_path
+    ON local_sources(scope_key, relative_path)
+    WHERE relative_path IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_ls_cloud
+    ON local_sources(cloud_id)
+    WHERE cloud_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS device_albums (
+    album_key        TEXT PRIMARY KEY,
+    scope_key        TEXT NOT NULL,
+    platform_kind    TEXT NOT NULL,
+    title            TEXT NOT NULL,
+    album_kind       TEXT NOT NULL,
+    relative_path    TEXT,
+    bucket_id        TEXT,
+    is_cloud_shared  INTEGER NOT NULL DEFAULT 0,
+    last_seen_scan_id TEXT,
+    change_seq       INTEGER NOT NULL,
+    is_deleted       INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_da_scope
+    ON device_albums(scope_key, is_deleted);
+
+CREATE INDEX IF NOT EXISTS idx_da_change_seq
+    ON device_albums(change_seq);
+
+CREATE TABLE IF NOT EXISTS device_album_memberships (
+    album_key        TEXT NOT NULL REFERENCES device_albums(album_key) ON DELETE CASCADE,
+    source_id        INTEGER NOT NULL REFERENCES local_sources(source_id) ON DELETE RESTRICT,
+    last_seen_scan_id TEXT,
+    PRIMARY KEY (album_key, source_id)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_dam_source
+    ON device_album_memberships(source_id);
+"#;
+
+pub fn configure_connection(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;\n\
+         PRAGMA journal_mode = WAL;\n\
+         PRAGMA synchronous = FULL;\n\
+         PRAGMA temp_store = MEMORY;\n\
+         PRAGMA secure_delete = ON;\n\
+         PRAGMA busy_timeout = 5000;",
+    )?;
+    Ok(())
+}
+
+pub fn init_or_validate(conn: &mut Connection) -> Result<LocalStoreIdentity> {
+    configure_connection(conn)?;
+
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_library_meta')",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if has_meta {
+        let existing: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT store_id, schema_version FROM local_library_meta WHERE singleton = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((store_id, found)) = existing {
+            if found != SCHEMA_VERSION {
+                return Err(Error::SchemaResetRequired {
+                    found,
+                    expected: SCHEMA_VERSION,
+                });
+            }
+            conn.execute_batch(DDL)?;
+            return Ok(LocalStoreIdentity {
+                store_id,
+                schema_version: found,
+            });
+        }
+    }
+
+    let tx = conn.transaction()?;
+    tx.execute_batch(DDL)?;
+    let store_id = Uuid::new_v4().to_string();
+    tx.execute(
+        "INSERT INTO local_library_meta (singleton, store_id, schema_version, next_change_seq) \
+         VALUES (1, ?1, ?2, 1)",
+        (&store_id, SCHEMA_VERSION),
+    )?;
+    tx.commit()?;
+
+    Ok(LocalStoreIdentity {
+        store_id,
+        schema_version: SCHEMA_VERSION,
+    })
+}

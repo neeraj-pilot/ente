@@ -19,6 +19,7 @@
         "rust/crates/image/**",
         "rust/crates/live-photo/**",
         "rust/crates/lock/**",
+        "rust/crates/photos-store-unstable/**",
         "rust/tools/codegen/**"
     ],
     "apple-lint": [
@@ -41,6 +42,7 @@
         "rust/crates/image/**",
         "rust/crates/live-photo/**",
         "rust/crates/lock/**",
+        "rust/crates/photos-store-unstable/**",
         "rust/tools/codegen/**"
     ],
     "auth-watch-rust": [

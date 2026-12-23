@@ -16,6 +16,7 @@ members = [
     "bindings/uniffi/ensu",
     "bindings/uniffi/log",
     "bindings/uniffi/notifications",
+    "bindings/uniffi/photos-lab-unstable",
     "bindings/wasm/auth",
     "bindings/wasm/cast",
     "bindings/wasm/ensu",
@@ -49,6 +50,7 @@ members = [
     "crates/photobook",
     "crates/photos",
     "crates/photos-export",
+    "crates/photos-store-unstable",
     "crates/space",
     "crates/test-support",
     "crates/vecdb",
@@ -68,6 +70,7 @@ clap_complete = "4.6.11"
 dialoguer = { version = "0.12.0", default-features = false }
 dirs = "7.0.0"
 ente-accounts = { path = "crates/accounts" }
+ente-accounts-uniffi = { path = "bindings/uniffi/accounts" }
 ente-assets = { path = "crates/assets" }
 ente-auth = { path = "crates/auth" }
 ente-cast = { path = "crates/cast" }
@@ -90,6 +93,7 @@ ente-paste = { path = "crates/paste" }
 ente-photobook = { path = "crates/photobook", default-features = false }
 ente-photos = { path = "crates/photos" }
 ente-photos-export = { path = "crates/photos-export" }
+ente-photos-store-unstable = { path = "crates/photos-store-unstable" }
 ente-space = { path = "crates/space" }
 ente-test-support = { path = "crates/test-support" }
 ente-uniffi-log = { path = "bindings/uniffi/log" }
