@@ -18,6 +18,7 @@
         "rust/crates/exif/**",
         "rust/crates/image/**",
         "rust/crates/live-photo/**",
+        "rust/crates/local-media-store-unstable/**",
         "rust/crates/lock/**",
         "rust/tools/codegen/**"
     ],
@@ -40,6 +41,7 @@
         "rust/crates/exif/**",
         "rust/crates/image/**",
         "rust/crates/live-photo/**",
+        "rust/crates/local-media-store-unstable/**",
         "rust/crates/lock/**",
         "rust/tools/codegen/**"
     ],

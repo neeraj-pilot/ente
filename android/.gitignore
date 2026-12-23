@@ -5,7 +5,9 @@
 .kotlin/
 .settings/
 build/
+/apps/photos-lab/generated/
 /packages/accounts-runtime/generated/
+/packages/local-media-unstable/generated/
 local.properties
 key.properties
 *.keystore

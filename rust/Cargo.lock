@@ -2810,6 +2810,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ente-local-media-store-unstable"
+version = "0.0.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
+name = "ente-local-media-uniffi-unstable"
+version = "0.0.0"
+dependencies = [
+ "ente-local-media-store-unstable",
+ "thiserror 2.0.21",
+ "uniffi",
+]
+
+[[package]]
 name = "ente-location"
 version = "0.0.0"
 dependencies = [
@@ -3045,6 +3066,16 @@ dependencies = [
  "log",
  "tempfile",
  "zip",
+]
+
+[[package]]
+name = "ente-photos-lab-uniffi-unstable"
+version = "0.0.0"
+dependencies = [
+ "ente-accounts-uniffi",
+ "ente-local-media-uniffi-unstable",
+ "thiserror 2.0.21",
+ "uniffi",
 ]
 
 [[package]]

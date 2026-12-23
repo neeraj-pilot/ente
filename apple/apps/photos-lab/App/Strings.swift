@@ -98,4 +98,9 @@ enum Strings {
     static let saveAccountFailed = "Unable to save your account on this device. Please try again."
     static let savedAccountsDamaged = "The saved accounts could not be decrypted."
     static let savedAccountsUnavailable = "Unable to access the saved accounts. Please try again."
+
+    static let connectPhotos = "Connect device photos"
+    static let openSettings = "Open Settings"
+    static let syncPhotos = "Sync"
+    static let photosAccessDenied = "Photos access is turned off in Settings."
 }

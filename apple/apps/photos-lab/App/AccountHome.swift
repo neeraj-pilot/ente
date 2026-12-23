@@ -5,6 +5,7 @@ import SwiftUI
 struct AccountHome: View {
     @Environment(\.entePalette) private var palette
     @ObservedObject var account: AccountModel
+    @ObservedObject var gallery: LocalGalleryModel
     let login: SavedLogin
     @Binding var theme: ThemeMode
     @State private var settings = false
@@ -12,14 +13,13 @@ struct AccountHome: View {
 
     var body: some View {
         NavigationStack {
-            IllustratedPage(
-                Strings.emptyLibrary, message: Strings.signedInAs(login.email), alignment: .bottom
-            ) {
-                Image("Ducky").resizable().scaledToFit()
+            Group {
+                if gallery.readAccess.canRead && !gallery.items.isEmpty {
+                    LocalGalleryGridView(gallery: gallery, email: login.email)
+                } else {
+                    emptyHome
+                }
             }
-            .padding(.bottom, 40)
-            .background { Mosaic().padding(.horizontal, 2.5).ignoresSafeArea(edges: .bottom) }
-            .background(palette.background.ignoresSafeArea())
             .toolbar {
                 PlainToolbarItem(placement: .navigationBarLeading) { Wordmark(height: 28) }
                 PlainToolbarItem(placement: .navigationBarTrailing) {
@@ -33,6 +33,11 @@ struct AccountHome: View {
             }
             .navigationBarTitleDisplayMode(.inline)
         }
+        .task {
+            if gallery.readAccess.canRead && gallery.items.isEmpty && !gallery.isSyncing {
+                await gallery.syncNow(forceFull: false)
+            }
+        }
         .sheet(
             isPresented: $settings,
             onDismiss: {
@@ -45,6 +50,38 @@ struct AccountHome: View {
                 settings = false
             }
         }
+    }
+
+    private var emptyHome: some View {
+        VStack(spacing: EnteSpacing.md) {
+            IllustratedPage(
+                Strings.emptyLibrary, message: Strings.signedInAs(login.email), alignment: .bottom
+            ) {
+                Image("Ducky").resizable().scaledToFit()
+            }
+            if gallery.readAccess == .denied || gallery.readAccess == .restricted {
+                Text(Strings.photosAccessDenied)
+                    .font(EnteTypography.mini)
+                    .foregroundStyle(palette.mutedText)
+                ActionButton(Strings.openSettings, variant: .secondary) {
+                    Task { await gallery.openSettings() }
+                }
+                .padding(.horizontal, EnteSpacing.xl)
+            } else if gallery.readAccess.canRead {
+                ActionButton(Strings.syncPhotos, variant: .secondary) {
+                    Task { await gallery.syncNow(forceFull: false) }
+                }
+                .padding(.horizontal, EnteSpacing.xl)
+            } else {
+                ActionButton(Strings.connectPhotos, variant: .secondary) {
+                    Task { await gallery.requestAccessAndSync() }
+                }
+                .padding(.horizontal, EnteSpacing.xl)
+            }
+        }
+        .padding(.bottom, 40)
+        .background { Mosaic().padding(.horizontal, 2.5).ignoresSafeArea(edges: .bottom) }
+        .background(palette.background.ignoresSafeArea())
     }
 }
 

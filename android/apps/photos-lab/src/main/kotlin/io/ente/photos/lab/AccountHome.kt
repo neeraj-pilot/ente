@@ -1,5 +1,7 @@
 package io.ente.photos.lab
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -17,6 +19,7 @@ import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,12 +62,22 @@ import io.ente.photos.lab.authentication.AccountPage
 @Composable
 internal fun AccountHome(
     model: AccountModel,
+    gallery: LocalGalleryModel,
     login: SavedLogin,
     theme: ThemeMode,
     selectTheme: (ThemeMode) -> Unit,
 ) {
     var accounts by rememberSaveable { mutableStateOf(false) }
     var settings by rememberSaveable { mutableStateOf(false) }
+    val permissionLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+            gallery.onPermissionResult()
+        }
+    LaunchedEffect(gallery.permissions.hasAnyReadAccess) {
+        if (gallery.permissions.hasAnyReadAccess && gallery.items.isEmpty() && !gallery.isSyncing) {
+            gallery.syncNow(forceFull = false)
+        }
+    }
     if (settings) {
         AccountSettings(model, login, theme, selectTheme) { settings = false }
         return
@@ -86,13 +99,42 @@ internal fun AccountHome(
                 Avatar(login.email, Modifier.clearAndSetSemantics {}, size = AvatarSize.Large)
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            EmptyGrid(Modifier.matchParentSize().clipToBounds())
-            IllustratedPage(
-                Strings.emptyLibrary,
-                Strings.signedInAs(login.email),
-                illustration = { Image(painterResource(R.drawable.ducky), null) },
-            )
+        if (gallery.permissions.hasAnyReadAccess && gallery.items.isNotEmpty()) {
+            LocalGalleryGrid(gallery, login.email, Modifier.weight(1f).fillMaxWidth())
+        } else {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                EmptyGrid(Modifier.matchParentSize().clipToBounds())
+                Column(
+                    Modifier.align(Alignment.Center).padding(horizontal = EnteSpacing.xl),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(EnteSpacing.md),
+                ) {
+                    IllustratedPage(
+                        Strings.emptyLibrary,
+                        Strings.signedInAs(login.email),
+                        illustration = { Image(painterResource(R.drawable.ducky), null) },
+                    )
+                    if (gallery.permissions.hasAnyReadAccess) {
+                        ActionButton(
+                            Strings.syncPhotos,
+                            { gallery.syncNow(forceFull = false) },
+                            variant = ActionVariant.Secondary,
+                        )
+                    } else {
+                        ActionButton(
+                            Strings.connectPhotos,
+                            {
+                                val required =
+                                    gallery.library.permissions
+                                        .requiredReadPermissions()
+                                        .toTypedArray()
+                                permissionLauncher.launch(required)
+                            },
+                            variant = ActionVariant.Secondary,
+                        )
+                    }
+                }
+            }
         }
     }
     if (accounts) {
