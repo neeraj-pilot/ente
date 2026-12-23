@@ -1,5 +1,5 @@
 [package]
-name = "ente-photos-store-unstable"
+name = "ente-local-media-store-unstable"
 publish = false
 edition.workspace = true
 

@@ -2,7 +2,7 @@ package io.ente.photos.lab
 
 import android.content.Context
 import io.ente.accounts.LoginStore
-import io.ente.photos.lab.bindings.RustLocalGalleryStore
+import io.ente.localmedia.bindings.RustLocalGalleryStore
 import io.ente.photos.lab.bindings.installAbortPanicHook
 import io.ente.photos.lab.bindings.selectedLoginId
 import java.io.File

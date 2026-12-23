@@ -2,7 +2,8 @@ name: PhotosLab
 options:
   preGenCommand: |
     accounts=../../packages/EnteAccounts
-    if [ ! -f "$accounts/Bindings/Generated/accountsFFI.h" ] || [ ! -f "$accounts/Sources/EnteAccounts/Generated/accounts.swift" ] || [ ! -f "App/Generated/photos_lab_unstableFFI.h" ] || [ ! -f "App/Generated/photos_lab_unstable.swift" ]; then
+    local_media=../../packages/EnteLocalMediaUnstable
+    if [ ! -f "$accounts/Bindings/Generated/accountsFFI.h" ] || [ ! -f "$accounts/Sources/EnteAccounts/Generated/accounts.swift" ] || [ ! -f "$local_media/Bindings/Generated/local_media_unstableFFI.h" ] || [ ! -f "$local_media/Sources/EnteLocalMediaUnstable/Generated/local_media_unstable.swift" ] || [ ! -f "App/Generated/photos_lab_unstableFFI.h" ] || [ ! -f "App/Generated/photos_lab_unstable.swift" ]; then
       echo "error: Missing Photos Lab bindings. Run 'cargo codegen native photos-lab' from rust/." >&2
       exit 1
     fi
@@ -21,6 +22,8 @@ packages:
     path: ../../packages/EnteDeviceMedia
   EnteKeychain:
     path: ../../packages/EnteKeychain
+  EnteLocalMediaUnstable:
+    path: ../../packages/EnteLocalMediaUnstable
 targets:
   PhotosLab:
     type: application
@@ -35,6 +38,7 @@ targets:
       - package: EnteComponents
       - package: EnteDeviceMedia
       - package: EnteKeychain
+      - package: EnteLocalMediaUnstable
     preBuildScripts:
       - name: Build Photos Lab Rust library
         script: /bin/bash "$SRCROOT/build-rust.sh"

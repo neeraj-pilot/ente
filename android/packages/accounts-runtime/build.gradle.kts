@@ -23,7 +23,7 @@ val bindings = file("generated/io/ente/accounts/bindings/accounts.kt")
 tasks.named("preBuild") {
     doFirst {
         check(bindings.isFile) {
-            "Missing Accounts bindings. Run 'cargo codegen native photos-lab' from rust/."
+            "Missing Accounts bindings. Run 'cargo codegen native accounts' from rust/."
         }
     }
 }

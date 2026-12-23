@@ -1,4 +1,5 @@
 import EnteAccounts
+import EnteLocalMediaUnstable
 import Foundation
 
 enum LocalStorageError: Error {

@@ -11,10 +11,11 @@ import io.ente.devicemedia.DeviceAssetIdentity
 import io.ente.devicemedia.DeviceMediaLibrary
 import io.ente.devicemedia.MediaAccessLevel
 import io.ente.devicemedia.MediaPermissions
-import io.ente.photos.lab.bindings.LocalDeviceAlbumSummary
-import io.ente.photos.lab.bindings.LocalTimelineCursor
-import io.ente.photos.lab.bindings.LocalVisibleAsset
-import io.ente.photos.lab.bindings.RustLocalGalleryStore
+import io.ente.localmedia.bindings.AssetLocator
+import io.ente.localmedia.bindings.DeviceAlbumSummary
+import io.ente.localmedia.bindings.RustLocalGalleryStore
+import io.ente.localmedia.bindings.TimelineCursor
+import io.ente.localmedia.bindings.VisibleAsset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
@@ -28,10 +29,10 @@ internal class LocalGalleryModel(
     var permissions by mutableStateOf(library.permissions.currentPermissions())
         private set
 
-    var items by mutableStateOf<List<LocalVisibleAsset>>(emptyList())
+    var items by mutableStateOf<List<VisibleAsset>>(emptyList())
         private set
 
-    var albums by mutableStateOf<List<LocalDeviceAlbumSummary>>(emptyList())
+    var albums by mutableStateOf<List<DeviceAlbumSummary>>(emptyList())
         private set
 
     var isSyncing by mutableStateOf(false)
@@ -44,7 +45,7 @@ internal class LocalGalleryModel(
         private set
 
     private val syncEngine = AndroidLocalGallerySync(store, library)
-    private var nextCursor: LocalTimelineCursor? = null
+    private var nextCursor: TimelineCursor? = null
     private var lastObservedVisibilityRevision = library.permissions.currentVisibilityRevision()
     private var observerJob: Job? = null
 
@@ -112,7 +113,7 @@ internal class LocalGalleryModel(
         }
     }
 
-    fun loadMoreIfNeeded(currentItem: LocalVisibleAsset) {
+    fun loadMoreIfNeeded(currentItem: VisibleAsset) {
         val cursor = nextCursor ?: return
         if (items.lastOrNull()?.sourceId != currentItem.sourceId) return
         viewModelScope.launch {
@@ -127,8 +128,8 @@ internal class LocalGalleryModel(
         }
     }
 
-    suspend fun loadVisibleThumbnail(asset: LocalVisibleAsset): Bitmap? {
-        val identity = asset.androidIdentity ?: return null
+    suspend fun loadVisibleThumbnail(asset: VisibleAsset): Bitmap? {
+        val identity = (asset.locator as? AssetLocator.MediaStore)?.identity ?: return null
         return withContext(Dispatchers.IO) {
             if (!store.checkAssetVisible(asset.sourceId, asset.visibilityEpoch)) {
                 return@withContext null

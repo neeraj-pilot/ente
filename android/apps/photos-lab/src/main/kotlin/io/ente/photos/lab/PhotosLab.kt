@@ -17,6 +17,11 @@ class PhotosLab : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        System.setProperty("uniffi.component.accounts.libraryOverride", "photos_lab_unstable")
+        System.setProperty(
+            "uniffi.component.local_media_unstable.libraryOverride",
+            "photos_lab_unstable",
+        )
         installAbortPanicHook()
     }
 }

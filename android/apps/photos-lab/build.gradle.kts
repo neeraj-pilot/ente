@@ -89,6 +89,7 @@ dependencies {
     implementation(project(":accounts"))
     implementation(project(":accounts-runtime"))
     implementation(project(":device-media"))
+    implementation(project(":local-media-unstable"))
     implementation("androidx.activity:activity-compose:1.8.2")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.7.0")

@@ -1,4 +1,5 @@
 import EnteDeviceMedia
+import EnteLocalMediaUnstable
 import Foundation
 
 enum IosLocalGalleryConstants {
@@ -27,7 +28,7 @@ func dateToEpochMicros(_ date: Date?) -> Int64? {
 }
 
 extension DeviceMediaType {
-    var localMediaType: LocalMediaType {
+    var localMediaType: MediaType {
         switch self {
         case .image: return .image
         case .video: return .video
@@ -48,8 +49,8 @@ extension DeviceAssetSourceType {
     }
 }
 
-extension PlaybackStyle {
-    var localPlaybackStyle: LocalPlaybackStyle {
+extension EnteDeviceMedia.PlaybackStyle {
+    var localPlaybackStyle: EnteLocalMediaUnstable.PlaybackStyle {
         switch self {
         case .image: return .image
         case .imageAnimated: return .imageAnimated
@@ -62,14 +63,14 @@ extension PlaybackStyle {
 }
 
 extension DeviceAsset {
-    func toLocalScannedAsset(firstSeenFallbackUs: Int64) -> LocalScannedAsset {
+    func toLocalScannedAsset(firstSeenFallbackUs: Int64) -> ScannedAsset {
         let captureUs = dateToEpochMicros(creationDate)
         let modifiedUs = dateToEpochMicros(modificationDate)
         let addedUs = dateToEpochMicros(addedDate)
 
-        let captureSource: LocalCaptureTimeSource = captureUs != nil ? .osCapture : .none
+        let captureSource: CaptureTimeSource = captureUs != nil ? .osCapture : .none
         let displayUs: Int64
-        let displaySource: LocalDisplayTimeSource
+        let displaySource: DisplayTimeSource
         if let captureUs {
             displayUs = captureUs
             displaySource = .capture
@@ -87,10 +88,8 @@ extension DeviceAsset {
         let durationMs: Int64? =
             durationSeconds > 0 ? Int64((durationSeconds * 1_000.0).rounded()) : nil
 
-        return LocalScannedAsset(
-            platformKind: .ios,
-            iosLocalId: localIdentifier,
-            androidIdentity: nil,
+        return ScannedAsset(
+            locator: .photoKit(localId: localIdentifier),
             mediaType: mediaType.localMediaType,
             subtypesMask: Int64(subtypes.rawValue),
             playbackStyle: playbackStyle?.localPlaybackStyle ?? .unknown,
@@ -129,10 +128,10 @@ extension DeviceAsset {
 }
 
 extension DeviceAlbum {
-    func toLocalScannedAlbum() -> LocalScannedAlbum {
-        LocalScannedAlbum(
+    func toLocalScannedAlbum() -> ScannedAlbum {
+        ScannedAlbum(
             albumKey: localIdentifier,
-            platformKind: .ios,
+            sourceKind: .photoKit,
             title: title,
             albumKind: kind.rawValue,
             relativePath: nil,
@@ -143,7 +142,7 @@ extension DeviceAlbum {
 }
 
 extension IncrementalAlbumEvent {
-    func toLocalIosAlbumEvent() -> LocalIosAlbumEvent {
+    func toLocalIosAlbumEvent() -> IosAlbumEvent {
         switch self {
         case .albumBegin(let album):
             return .albumBegin(album: album.toLocalScannedAlbum())
@@ -191,7 +190,7 @@ actor IosLocalGallerySync {
 
     func handlePermissionNarrowedOrRevoked() throws -> Int64 {
         let epoch = try store.notifyPermissionNarrowed(
-            scopeKey: scopeKey, nowUs: nowEpochMicros())
+            scopeKey: scopeKey, sourceKind: .photoKit, nowUs: nowEpochMicros())
         library.clearCaches()
         return epoch
     }
@@ -238,6 +237,7 @@ actor IosLocalGallerySync {
         let start = ContinuousClock.now
         let ticket = try store.beginScan(
             scopeKey: scopeKey,
+            sourceKind: .photoKit,
             scanId: UUID().uuidString,
             kind: .incremental,
             mediaStoreVersion: nil,
@@ -254,16 +254,14 @@ actor IosLocalGallerySync {
             ) { batch in
                 let batchStart = ContinuousClock.now
                 let fallbackUs = nowEpochMicros()
-                let encodedCheckpoint = try batch.checkpoint?.encoded()
-                let mapped = LocalIosIncrementalBatch(
+                let mapped = IosIncrementalBatch(
                     upsertedAssets: batch.upsertedAssets.map {
                         $0.toLocalScannedAsset(firstSeenFallbackUs: fallbackUs)
                     },
                     deletedAssetIds: batch.deletedAssetIdentifiers,
                     unavailableAssetIds: batch.unavailableAssetIdentifiers,
                     albumEvents: batch.albumEvents.map { $0.toLocalIosAlbumEvent() },
-                    deletedAlbumKeys: batch.deletedAlbumIdentifiers,
-                    checkpointBlob: encodedCheckpoint
+                    deletedAlbumKeys: batch.deletedAlbumIdentifiers
                 )
                 _ = try storeRef.applyIosIncrementalBatch(ticket: ticket, batch: mapped)
                 stats.recordAssets(
@@ -354,7 +352,7 @@ actor IosLocalGallerySync {
             )
 
         case .requiresFullRescan(let reason):
-            let completionOutcome: LocalScanCompletionOutcome
+            let completionOutcome: ScanCompletionOutcome
             switch reason {
             case .permissionChangedMidScan, .visibilityChangedMidScan,
                 .limitedAccessRequiresFullReconciliation:
@@ -375,6 +373,7 @@ actor IosLocalGallerySync {
         let start = ContinuousClock.now
         let ticket = try store.beginScan(
             scopeKey: scopeKey,
+            sourceKind: .photoKit,
             scanId: UUID().uuidString,
             kind: .full,
             mediaStoreVersion: nil,
@@ -442,7 +441,7 @@ actor IosLocalGallerySync {
         let completeStart = ContinuousClock.now
         switch outcome {
         case .completed(_, let checkpoint, let unseenPolicy, let scannedAssets, let scannedAlbums):
-            let mappedPolicy: LocalUnseenPolicy =
+            let mappedPolicy: UnseenPolicy =
                 unseenPolicy == .markDeletedOrHidden ? .markDeletedOrHidden : .markAccessLost
             let report = try store.completeScan(
                 ticket: ticket,

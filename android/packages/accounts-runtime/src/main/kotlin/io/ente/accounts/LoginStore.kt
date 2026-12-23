@@ -27,7 +27,8 @@ public class LoginStore(
     passkeyRedirect: String,
 ) {
     public companion object {
-        public val defaultServer: String = defaultApiOrigin()
+        public val defaultServer: String
+            get() = defaultApiOrigin()
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

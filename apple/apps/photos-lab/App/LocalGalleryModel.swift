@@ -1,12 +1,13 @@
 import EnteAccounts
 import EnteDeviceMedia
+import EnteLocalMediaUnstable
 import Foundation
 
 @MainActor
 final class LocalGalleryModel: ObservableObject {
     @Published private(set) var readAccess: MediaReadAccess
-    @Published private(set) var items: [LocalVisibleAsset] = []
-    @Published private(set) var albums: [LocalDeviceAlbumSummary] = []
+    @Published private(set) var items: [VisibleAsset] = []
+    @Published private(set) var albums: [DeviceAlbumSummary] = []
     @Published private(set) var isSyncing = false
     @Published private(set) var lastSync: IosSyncMetrics?
     @Published private(set) var errorMessage: String?
@@ -14,7 +15,7 @@ final class LocalGalleryModel: ObservableObject {
     let library: DeviceMediaLibrary
     private var store: RustLocalGalleryStore?
     private var syncEngine: IosLocalGallerySync?
-    private var nextCursor: LocalTimelineCursor?
+    private var nextCursor: TimelineCursor?
     private var lastObservedVisibilityRevision: UInt64
     private var observerTask: Task<Void, Never>?
 
@@ -34,7 +35,7 @@ final class LocalGalleryModel: ObservableObject {
         guard observerTask == nil else { return }
         observerTask = Task { [weak self] in
             guard let self else { return }
-            _ = try? await library.staging.reclaimPriorRunsOnce()
+            _ = await library.staging.reclaimPriorRunsOnce()
             for await signal in library.observer.changes() {
                 if Task.isCancelled { break }
                 await self.handleVisibilityUpdate(
@@ -88,7 +89,7 @@ final class LocalGalleryModel: ObservableObject {
         }
     }
 
-    func loadMoreIfNeeded(currentItem: LocalVisibleAsset) {
+    func loadMoreIfNeeded(currentItem: VisibleAsset) {
         guard let last = items.last, last.sourceId == currentItem.sourceId,
             let cursor = nextCursor, let store
         else { return }
@@ -101,7 +102,7 @@ final class LocalGalleryModel: ObservableObject {
         }
     }
 
-    func isAssetStillVisible(_ asset: LocalVisibleAsset) -> Bool {
+    func isAssetStillVisible(_ asset: VisibleAsset) -> Bool {
         guard let store else { return false }
         return
             (try? store.checkAssetVisible(

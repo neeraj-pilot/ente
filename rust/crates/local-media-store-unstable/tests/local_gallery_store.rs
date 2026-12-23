@@ -1,20 +1,27 @@
 use std::fs;
 
-use ente_photos_store_unstable::{
-    AndroidIdentity, AndroidLiveIdentity, AssetAvailability, CaptureTimeSource, DisplayTimeSource,
-    Error, IosAlbumEvent, IosIncrementalBatch, LazyMetadataUpdate, LocalGalleryStore, MediaType,
-    PlatformKind, PlaybackStyle, SCHEMA_VERSION, ScanCompletionOutcome, ScanKind, ScannedAlbum,
-    ScannedAsset, UnseenPolicy,
+use ente_local_media_store_unstable::{
+    AndroidIdentity, AndroidLiveIdentity, AssetAvailability, AssetLocator, CaptureTimeSource,
+    DisplayTimeSource, Error, IosAlbumEvent, IosIncrementalBatch, LazyMetadataUpdate,
+    LocalGalleryStore, MediaType, PlaybackStyle, SCHEMA_VERSION, ScanCompletionOutcome, ScanKind,
+    ScannedAlbum, ScannedAsset, SourceKind, UnseenPolicy,
 };
 use tempfile::tempdir;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+fn photokit_id(locator: &AssetLocator) -> Option<&str> {
+    match locator {
+        AssetLocator::PhotoKit { local_id } => Some(local_id.as_str()),
+        AssetLocator::MediaStore { .. } => None,
+    }
+}
+
 fn ios_asset(id: &str, capture_us: i64, rev: &str) -> ScannedAsset {
     ScannedAsset {
-        platform_kind: PlatformKind::Ios,
-        ios_local_id: Some(id.to_owned()),
-        android_identity: None,
+        locator: AssetLocator::PhotoKit {
+            local_id: id.to_owned(),
+        },
         media_type: MediaType::Image,
         subtypes_mask: 0,
         playback_style: PlaybackStyle::Image,
@@ -69,9 +76,7 @@ fn android_asset(
         ),
     };
     ScannedAsset {
-        platform_kind: PlatformKind::Android,
-        ios_local_id: None,
-        android_identity: Some(identity),
+        locator: AssetLocator::MediaStore { identity },
         media_type: MediaType::Image,
         subtypes_mask: 0,
         playback_style: PlaybackStyle::Unknown,
@@ -114,22 +119,27 @@ fn ios_full_scan_mid_crash_and_recorded_json_fixture() -> TestResult {
     let db_path = dir.path().join("local_gallery.db");
     let store = LocalGalleryStore::open(&db_path)?;
 
-    // Parse a recorded-style JSON batch payload matching EnteDeviceMedia output.
     let fixture_json = serde_json::to_string(&vec![
         ios_asset("IOS-A", 1_700_000_000_000_000, "100:0:4032x3024:image:0"),
         ios_asset("IOS-B", 1_700_000_100_000_000, "200:0:4032x3024:image:0"),
     ])?;
     let batch1: Vec<ScannedAsset> = serde_json::from_str(&fixture_json)?;
 
-    // Full scan 1 succeeds with streamed albums.
-    let t1 = store.begin_scan("ios:main", "scan-1", ScanKind::Full, None, 1000)?;
+    let t1 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "scan-1",
+        ScanKind::Full,
+        None,
+        1000,
+    )?;
     store.apply_asset_batch(&t1, &batch1)?;
     store.apply_ios_album_event(
         &t1,
         &IosAlbumEvent::AlbumBegin {
             album: ScannedAlbum {
                 album_key: "ALB-RECENTS".to_owned(),
-                platform_kind: PlatformKind::Ios,
+                source_kind: SourceKind::PhotoKit,
                 title: "Recents".to_owned(),
                 album_kind: "smart".to_owned(),
                 relative_path: None,
@@ -165,15 +175,22 @@ fn ios_full_scan_mid_crash_and_recorded_json_fixture() -> TestResult {
     assert_eq!(r1.unseen_marked, 0);
 
     // Full scan 2 delivers page 1 (only IOS-A) and crashes before complete_scan.
-    let t2 = store.begin_scan("ios:main", "scan-2", ScanKind::Full, None, 3000)?;
+    let t2 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "scan-2",
+        ScanKind::Full,
+        None,
+        3000,
+    )?;
     store.apply_asset_batch(&t2, &batch1[..1])?;
     drop(store);
 
-    // Reopen: checkpoint is STILL tok-1 and IOS-B was NOT prematurely tombstoned!
     let reopened = LocalGalleryStore::open(&db_path)?;
     let state = reopened
         .scope_state("ios:main")?
         .ok_or("missing scope state")?;
+    assert_eq!(state.source_kind, SourceKind::PhotoKit);
     assert_eq!(state.checkpoint_blob.as_deref(), Some(b"tok-1".as_slice()));
     let visible = reopened.query_visible_page(Some("ios:main"), None, 10)?;
     assert_eq!(visible.items.len(), 2);
@@ -184,18 +201,45 @@ fn ios_full_scan_mid_crash_and_recorded_json_fixture() -> TestResult {
 }
 
 #[test]
-fn permission_narrowed_quarantines_immediately_and_rejects_late_preview() -> TestResult {
+fn permission_narrowed_quarantines_assets_and_albums_immediately() -> TestResult {
     let dir = tempdir()?;
     let store = LocalGalleryStore::open(dir.path().join("local_gallery.db"))?;
 
-    // Initial full scan shows A and B.
-    let t1 = store.begin_scan("ios:main", "scan-1", ScanKind::Full, None, 1000)?;
+    let t1 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "scan-1",
+        ScanKind::Full,
+        None,
+        1000,
+    )?;
     store.apply_asset_batch(
         &t1,
         &[
             ios_asset("IOS-A", 1_700_000_000_000_000, "r1"),
             ios_asset("IOS-B", 1_700_000_100_000_000, "r1"),
         ],
+    )?;
+    store.apply_ios_album_event(
+        &t1,
+        &IosAlbumEvent::AlbumBegin {
+            album: ScannedAlbum {
+                album_key: "ALB-PRIV".to_owned(),
+                source_kind: SourceKind::PhotoKit,
+                title: "Private Trip".to_owned(),
+                album_kind: "user".to_owned(),
+                relative_path: None,
+                bucket_id: None,
+                is_cloud_shared: false,
+            },
+        },
+    )?;
+    store.apply_ios_album_event(
+        &t1,
+        &IosAlbumEvent::AlbumMembersChunk {
+            album_key: "ALB-PRIV".to_owned(),
+            ios_local_ids: vec!["IOS-A".to_owned(), "IOS-B".to_owned()],
+        },
     )?;
     store.complete_scan(
         &t1,
@@ -210,16 +254,24 @@ fn permission_narrowed_quarantines_immediately_and_rejects_late_preview() -> Tes
 
     let initial = store.query_visible_page(Some("ios:main"), None, 10)?;
     assert_eq!(initial.items.len(), 2);
+    assert_eq!(store.list_albums(Some("ios:main"))?.len(), 1);
     let item_b = initial
         .items
         .iter()
-        .find(|i| i.ios_local_id.as_deref() == Some("IOS-B"))
+        .find(|i| photokit_id(&i.locator) == Some("IOS-B"))
         .ok_or("missing IOS-B")?
         .clone();
     assert!(store.check_asset_visible(item_b.source_id, item_b.visibility_epoch)?);
 
-    // Start scan 2, deliver last batch (A and B), then permission narrows to A only -> Invalidated!
-    let t2 = store.begin_scan("ios:main", "scan-2", ScanKind::Full, None, 3000)?;
+    // Permission narrows mid-scan -> Invalidated!
+    let t2 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "scan-2",
+        ScanKind::Full,
+        None,
+        3000,
+    )?;
     store.apply_asset_batch(
         &t2,
         &[
@@ -237,17 +289,19 @@ fn permission_narrowed_quarantines_immediately_and_rejects_late_preview() -> Tes
     assert!(!inv.checkpoint_advanced);
     assert_eq!(inv.visibility_epoch, item_b.visibility_epoch + 1);
 
-    // Before rescan finishes:
-    // 1. B disappears immediately from display queries.
-    let quarantined = store.query_visible_page(Some("ios:main"), None, 10)?;
-    assert!(quarantined.items.is_empty());
-    // 2. Delayed preview of B fails visibility revalidation.
+    // Before rescan finishes: both assets AND album titles vanish immediately.
+    assert!(
+        store
+            .query_visible_page(Some("ios:main"), None, 10)?
+            .items
+            .is_empty()
+    );
+    assert!(store.list_albums(Some("ios:main"))?.is_empty());
+    assert!(store.list_albums(None)?.is_empty());
     assert!(!store.check_asset_visible(item_b.source_id, item_b.visibility_epoch)?);
     assert!(!store.check_asset_visible(item_b.source_id, inv.visibility_epoch)?);
-    // 3. Old checkpoint stays intact.
     let st = store.scope_state("ios:main")?.ok_or("missing scope")?;
     assert_eq!(st.checkpoint_blob.as_deref(), Some(b"tok-1".as_slice()));
-    // 4. B is NOT marked DeletedOrHidden.
     let changes = store.changes_since(&store.identity().store_id, 0, 100)?;
     let b_row = changes
         .sources
@@ -255,14 +309,20 @@ fn permission_narrowed_quarantines_immediately_and_rejects_late_preview() -> Tes
         .find(|s| s.source_id == item_b.source_id)
         .ok_or("missing B source")?;
     assert_ne!(b_row.availability, AssetAvailability::DeletedOrHidden);
-    // 5. Late batch or completion from old scan ticket is rejected!
     assert!(matches!(
         store.apply_asset_batch(&t2, &[ios_asset("IOS-B", 1_700_000_100_000_000, "r1")]),
         Err(Error::StaleScan { .. })
     ));
 
-    // Rescan under new visibility_epoch restores A and marks B LimitedUnseen (not deleted!).
-    let t3 = store.begin_scan("ios:main", "scan-3", ScanKind::Full, None, 5000)?;
+    // Rescan under new visibility_epoch restores A and marks B LimitedUnseen.
+    let t3 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "scan-3",
+        ScanKind::Full,
+        None,
+        5000,
+    )?;
     assert_eq!(t3.visibility_epoch, inv.visibility_epoch);
     store.apply_asset_batch(&t3, &[ios_asset("IOS-A", 1_700_000_000_000_000, "r1")])?;
     let r3 = store.complete_scan(
@@ -279,7 +339,7 @@ fn permission_narrowed_quarantines_immediately_and_rejects_late_preview() -> Tes
 
     let after = store.query_visible_page(Some("ios:main"), None, 10)?;
     assert_eq!(after.items.len(), 1);
-    assert_eq!(after.items[0].ios_local_id.as_deref(), Some("IOS-A"));
+    assert_eq!(photokit_id(&after.items[0].locator), Some("IOS-A"));
     let changes2 = store.changes_since(&store.identity().store_id, 0, 100)?;
     let b_after = changes2
         .sources
@@ -288,8 +348,15 @@ fn permission_narrowed_quarantines_immediately_and_rejects_late_preview() -> Tes
         .ok_or("missing B after")?;
     assert_eq!(b_after.availability, AssetAvailability::LimitedUnseen);
 
-    // Reselecting B later revives the SAME source_id!
-    let t4 = store.begin_scan("ios:main", "scan-4", ScanKind::Full, None, 7000)?;
+    // Reselecting B later revives the SAME source_id.
+    let t4 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "scan-4",
+        ScanKind::Full,
+        None,
+        7000,
+    )?;
     let rep = store.apply_asset_batch(
         &t4,
         &[
@@ -312,7 +379,7 @@ fn permission_narrowed_quarantines_immediately_and_rejects_late_preview() -> Tes
     let revived_b = revived_page
         .items
         .iter()
-        .find(|i| i.ios_local_id.as_deref() == Some("IOS-B"))
+        .find(|i| photokit_id(&i.locator) == Some("IOS-B"))
         .ok_or("missing revived B")?;
     assert_eq!(revived_b.source_id, item_b.source_id);
     Ok(())
@@ -323,7 +390,14 @@ fn ios_incremental_lazy_metadata_and_capture_time_update_same_stamp() -> TestRes
     let dir = tempdir()?;
     let store = LocalGalleryStore::open(dir.path().join("local_gallery.db"))?;
 
-    let t1 = store.begin_scan("ios:main", "s1", ScanKind::Full, None, 100)?;
+    let t1 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "s1",
+        ScanKind::Full,
+        None,
+        100,
+    )?;
     store.apply_asset_batch(&t1, &[ios_asset("IOS-1", 10_000, "same-stamp")])?;
     store.complete_scan(
         &t1,
@@ -339,9 +413,23 @@ fn ios_incremental_lazy_metadata_and_capture_time_update_same_stamp() -> TestRes
     let page = store.query_visible_page(Some("ios:main"), None, 10)?;
     let sid = page.items[0].source_id;
 
-    // Populate lazily fetched filename, size, cloud_id, and content_hash.
+    // Hash write without expected_observation_gen is rejected.
+    assert!(matches!(
+        store.update_lazy_metadata(
+            sid,
+            None,
+            &LazyMetadataUpdate {
+                content_hash: Some("hash64".to_owned()),
+                ..LazyMetadataUpdate::default()
+            }
+        ),
+        Err(Error::InvalidArgument(_))
+    ));
+
+    // Populate lazily fetched filename, size, cloud_id, and content_hash for obs_gen = 1.
     assert!(store.update_lazy_metadata(
         sid,
+        Some(1),
         &LazyMetadataUpdate {
             display_name: Some("IMG_0001.HEIC".to_owned()),
             size_bytes: Some(2_500_000),
@@ -352,17 +440,35 @@ fn ios_incremental_lazy_metadata_and_capture_time_update_same_stamp() -> TestRes
     )?);
 
     // Incremental scan delivers updated capture_time_us with the SAME revision_stamp
-    // and NULL lazy fields -> capture_time_us updates AND lazy fields are NOT overwritten!
-    let t2 = store.begin_scan("ios:main", "s2", ScanKind::Incremental, None, 300)?;
+    // and NULL lazy fields -> capture_time_us updates, lazy fields preserved, and
+    // checkpoint stays c1 until complete_scan commits!
+    let t2 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "s2",
+        ScanKind::Incremental,
+        None,
+        300,
+    )?;
+    let mut updated_capture = ios_asset("IOS-1", 10_000, "same-stamp");
+    updated_capture.capture_time_us = Some(99_000);
+    updated_capture.display_time_us = 99_000;
     let inc = IosIncrementalBatch {
-        upserted_assets: vec![ios_asset("IOS-1", 99_000, "same-stamp")],
+        upserted_assets: vec![updated_capture],
         deleted_asset_ids: vec![],
         unavailable_asset_ids: vec![],
         album_events: vec![],
         deleted_album_keys: vec![],
-        checkpoint_blob: Some(b"c2".to_vec()),
     };
     store.apply_ios_incremental_batch(&t2, &inc)?;
+    assert_eq!(
+        store
+            .scope_state("ios:main")?
+            .ok_or("missing scope")?
+            .checkpoint_blob
+            .as_deref(),
+        Some(b"c1".as_slice())
+    );
     store.complete_scan(
         &t2,
         &ScanCompletionOutcome::IncrementalApplied {
@@ -381,6 +487,7 @@ fn ios_incremental_lazy_metadata_and_capture_time_update_same_stamp() -> TestRes
     let ch = store.changes_since(&store.identity().store_id, 0, 10)?;
     assert_eq!(ch.sources[0].cloud_id.as_deref(), Some("CLOUD-XYZ"));
     assert_eq!(ch.sources[0].content_hash.as_deref(), Some("hash64"));
+    assert_eq!(ch.sources[0].hash_obs_gen, Some(1));
     Ok(())
 }
 
@@ -389,11 +496,9 @@ fn android_volume_offline_identity_sweep_albums_version_rematch_and_exif_tier2()
     let dir = tempdir()?;
     let store = LocalGalleryStore::open(dir.path().join("local_gallery.db"))?;
 
-    // Full scan on external_primary (version v1):
-    // - id=10: normal photo with DATE_TAKEN
-    // - id=20: old copied photo where MediaStore left DATE_TAKEN = NULL
     let t1 = store.begin_scan(
         "external_primary",
+        SourceKind::MediaStore,
         "and-1",
         ScanKind::Full,
         Some("ms-v1"),
@@ -436,7 +541,7 @@ fn android_volume_offline_identity_sweep_albums_version_rematch_and_exif_tier2()
             media_store_version: Some("ms-v1".to_owned()),
             android_albums: vec![ScannedAlbum {
                 album_key: "external_primary:DCIM/Camera/".to_owned(),
-                platform_kind: PlatformKind::Android,
+                source_kind: SourceKind::MediaStore,
                 title: "Camera".to_owned(),
                 album_kind: "folder".to_owned(),
                 relative_path: Some("DCIM/Camera/".to_owned()),
@@ -447,7 +552,12 @@ fn android_volume_offline_identity_sweep_albums_version_rematch_and_exif_tier2()
         },
     )?;
 
-    // Android album membership derived from relative_path.
+    // list_scopes returns persisted scopes so cold-start Android detects unplugged volumes.
+    let scopes = store.list_scopes()?;
+    assert_eq!(scopes.len(), 1);
+    assert_eq!(scopes[0].scope_key, "external_primary");
+    assert_eq!(scopes[0].source_kind, SourceKind::MediaStore);
+
     let albums = store.list_albums(Some("external_primary"))?;
     assert_eq!(albums.len(), 2);
     assert!(
@@ -461,8 +571,6 @@ fn android_volume_offline_identity_sweep_albums_version_rematch_and_exif_tier2()
             .any(|a| a.title == "Imports" && a.visible_count == 1)
     );
 
-    // Verify DATE_TAKEN=NULL stays capture_time_us=None (excluded from unattended cutoff),
-    // while display_time_us orders the gallery, then backfill Tier 2 EXIF DateTimeOriginal.
     let page = store.query_visible_page(Some("external_primary"), None, 10)?;
     let old_2019 = page
         .items
@@ -485,6 +593,7 @@ fn android_volume_offline_identity_sweep_albums_version_rematch_and_exif_tier2()
     // VolumeOffline marks rows VolumeOffline (never DeletedOrHidden) and keeps checkpoint.
     let t_off = store.begin_scan(
         "external_primary",
+        SourceKind::MediaStore,
         "and-off",
         ScanKind::Incremental,
         Some("ms-v1"),
@@ -505,11 +614,10 @@ fn android_volume_offline_identity_sweep_albums_version_rematch_and_exif_tier2()
             .all(|s| s.availability == AssetAvailability::VolumeOffline)
     );
 
-    // MediaStore version bump (ms-v1 -> ms-v2):
-    // - id=10 shifts to id=110 with new gen_added=500 -> unique cheap invariant rematch keeps source_id!
-    // - id=20 keeps id=20/gen_added=101 -> direct match revives and keeps Tier 2 EXIF capture_time_us!
+    // MediaStore version bump rematches id=10 -> id=110 and preserves Tier 2 EXIF on id=20.
     let t_v2 = store.begin_scan(
         "external_primary",
+        SourceKind::MediaStore,
         "and-v2",
         ScanKind::Full,
         Some("ms-v2"),
@@ -578,9 +686,14 @@ fn android_volume_offline_identity_sweep_albums_version_rematch_and_exif_tier2()
         CaptureTimeSource::ExifDto
     );
 
-    // Android streamLiveIdentities hard-delete anti-join: id=20 deleted on device, only id=110 live.
+    // Android incremental sweep deletes id=20 -> Imports album becomes deleted, while
+    // untouched Camera album does NOT get a spurious change_seq bump!
+    let seq_before_sweep = store
+        .changes_since(&store.identity().store_id, 0, 100)?
+        .max_change_seq;
     let t_sweep = store.begin_scan(
         "external_primary",
+        SourceKind::MediaStore,
         "and-sweep",
         ScanKind::IdentitySweep,
         Some("ms-v2"),
@@ -611,6 +724,14 @@ fn android_volume_offline_identity_sweep_albums_version_rematch_and_exif_tier2()
     let albums_after = store.list_albums(Some("external_primary"))?;
     assert_eq!(albums_after.len(), 1);
     assert_eq!(albums_after[0].title, "Camera");
+
+    let sweep_delta = store.changes_since(&store.identity().store_id, seq_before_sweep, 50)?;
+    assert_eq!(sweep_delta.albums.len(), 1);
+    assert_eq!(
+        sweep_delta.albums[0].album_key,
+        "external_primary:Pictures/Imports/"
+    );
+    assert!(sweep_delta.albums[0].is_deleted);
     Ok(())
 }
 
@@ -624,8 +745,14 @@ fn store_id_reset_rollback_detection_and_keyset_pagination() -> TestResult {
     let id1 = store.identity();
     assert_eq!(id1.schema_version, SCHEMA_VERSION);
 
-    // Equal timestamps test tie-breaking by source_id DESC.
-    let t1 = store.begin_scan("ios:main", "s1", ScanKind::Full, None, 100)?;
+    let t1 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "s1",
+        ScanKind::Full,
+        None,
+        100,
+    )?;
     store.apply_asset_batch(
         &t1,
         &[
@@ -645,7 +772,6 @@ fn store_id_reset_rollback_detection_and_keyset_pagination() -> TestResult {
         },
     )?;
 
-    // Keyset pagination across identical timestamps yields all 3 distinct items.
     let p1 = store.query_visible_page(Some("ios:main"), None, 2)?;
     assert_eq!(p1.items.len(), 2);
     assert!(p1.next_cursor.is_some());
@@ -662,12 +788,18 @@ fn store_id_reset_rollback_detection_and_keyset_pagination() -> TestResult {
     seen_ids.dedup();
     assert_eq!(seen_ids.len(), 3);
 
-    // Snapshot an older copy of the DB before adding more mutations.
     drop(store);
     fs::copy(&db_path, &backup_path)?;
 
     let store2 = LocalGalleryStore::open(&db_path)?;
-    let t2 = store2.begin_scan("ios:main", "s2", ScanKind::Incremental, None, 300)?;
+    let t2 = store2.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "s2",
+        ScanKind::Incremental,
+        None,
+        300,
+    )?;
     store2.apply_asset_batch(&t2, &[ios_asset("D", 6000, "r1")])?;
     store2.complete_scan(
         &t2,
@@ -681,14 +813,12 @@ fn store_id_reset_rollback_detection_and_keyset_pagination() -> TestResult {
     let high_cursor = advanced.max_change_seq;
     drop(store2);
 
-    // Restoring an older copy triggers CursorAheadOfStore!
     let rolled_back = LocalGalleryStore::open(&backup_path)?;
     assert!(matches!(
         rolled_back.changes_since(&id1.store_id, high_cursor, 100),
         Err(Error::CursorAheadOfStore { .. })
     ));
 
-    // Deleting and recreating local_gallery.db mints a new store_id -> StoreIdMismatch!
     fs::remove_file(&db_path)?;
     let recreated = LocalGalleryStore::open_or_reset(&db_path)?;
     assert_ne!(recreated.identity().store_id, id1.store_id);
@@ -712,7 +842,14 @@ fn noop_incremental_upsert_suppresses_change_seq_and_adjustment_hash_lifecycle()
     );
     asset.modified_at_us = Some(1_700_000_100_000_000);
 
-    let t1 = store.begin_scan("ios:main", "s1", ScanKind::Full, None, 1000)?;
+    let t1 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "s1",
+        ScanKind::Full,
+        None,
+        1000,
+    )?;
     store.apply_asset_batch(&t1, std::slice::from_ref(&asset))?;
     store.complete_scan(
         &t1,
@@ -731,8 +868,15 @@ fn noop_incremental_upsert_suppresses_change_seq_and_adjustment_hash_lifecycle()
     let seq1 = initial.max_change_seq;
     assert_eq!(initial.sources[0].observation_gen, 1);
 
-    // Identical incremental upsert (simulating iCloud download cache noise) must NOT bump change_seq or observation_gen!
-    let t_noop = store.begin_scan("ios:main", "s-noop", ScanKind::Incremental, None, 1200)?;
+    // Identical incremental upsert must NOT bump change_seq or observation_gen.
+    let t_noop = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "s-noop",
+        ScanKind::Incremental,
+        None,
+        1200,
+    )?;
     store.apply_ios_incremental_batch(
         &t_noop,
         &IosIncrementalBatch {
@@ -741,7 +885,6 @@ fn noop_incremental_upsert_suppresses_change_seq_and_adjustment_hash_lifecycle()
             unavailable_asset_ids: vec![],
             album_events: vec![],
             deleted_album_keys: vec![],
-            checkpoint_blob: Some(b"c2".to_vec()),
         },
     )?;
     store.complete_scan(
@@ -756,7 +899,16 @@ fn noop_incremental_upsert_suppresses_change_seq_and_adjustment_hash_lifecycle()
     assert!(after_noop.sources.is_empty());
     assert_eq!(after_noop.max_change_seq, seq1);
 
-    // Cross-device crop where modificationDate moves BACKWARDS still increments observation_gen!
+    // Store gen-1 content_hash, then edit (crop) -> observation_gen becomes 2.
+    assert!(store.update_lazy_metadata(
+        source_id,
+        Some(1),
+        &LazyMetadataUpdate {
+            content_hash: Some("gen1-hash".to_owned()),
+            ..LazyMetadataUpdate::default()
+        }
+    )?);
+
     let mut cropped = asset.clone();
     cropped.has_adjustments = true;
     cropped.pixel_w = Some(3024);
@@ -764,7 +916,14 @@ fn noop_incremental_upsert_suppresses_change_seq_and_adjustment_hash_lifecycle()
     cropped.modified_at_us = Some(1_700_000_050_000_000);
     cropped.revision_stamp = Some("1700000050000:1:3024x3024".to_owned());
 
-    let t_crop = store.begin_scan("ios:main", "s-crop", ScanKind::Incremental, None, 1300)?;
+    let t_crop = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "s-crop",
+        ScanKind::Incremental,
+        None,
+        1300,
+    )?;
     store.apply_ios_incremental_batch(
         &t_crop,
         &IosIncrementalBatch {
@@ -773,7 +932,6 @@ fn noop_incremental_upsert_suppresses_change_seq_and_adjustment_hash_lifecycle()
             unavailable_asset_ids: vec![],
             album_events: vec![],
             deleted_album_keys: vec![],
-            checkpoint_blob: Some(b"c3".to_vec()),
         },
     )?;
     store.complete_scan(
@@ -788,20 +946,48 @@ fn noop_incremental_upsert_suppresses_change_seq_and_adjustment_hash_lifecycle()
     assert_eq!(after_crop.sources.len(), 1);
     assert_eq!(after_crop.sources[0].observation_gen, 2);
     assert!(after_crop.sources[0].has_adjustments);
+    // Stale gen-1 hash is NOT exposed once observation_gen moved to 2!
+    assert_eq!(after_crop.sources[0].content_hash, None);
+    assert_eq!(after_crop.sources[0].hash_obs_gen, Some(1));
 
-    // Lazily store adjustment_hash and verify metadata-only edit preserves it.
-    assert!(store.update_lazy_metadata(
+    // Late hash write for stale gen-1 is ignored without mutating gen-2!
+    assert!(!store.update_lazy_metadata(
         source_id,
+        Some(1),
         &LazyMetadataUpdate {
-            adjustment_hash: Some("b647c691".to_owned()),
+            content_hash: Some("late-stale-gen1".to_owned()),
             ..LazyMetadataUpdate::default()
         }
     )?);
 
+    // Writing adjustment_hash for current gen-2 succeeds.
+    assert!(store.update_lazy_metadata(
+        source_id,
+        Some(2),
+        &LazyMetadataUpdate {
+            adjustment_hash: Some("b647c691".to_owned()),
+            content_hash: Some("gen2-hash".to_owned()),
+            ..LazyMetadataUpdate::default()
+        }
+    )?);
+    let with_gen2_hash = store.changes_since(&store_id, seq1, 50)?;
+    assert_eq!(
+        with_gen2_hash.sources[0].content_hash.as_deref(),
+        Some("gen2-hash")
+    );
+    assert_eq!(with_gen2_hash.sources[0].hash_obs_gen, Some(2));
+
     let mut fav_on_edited = cropped;
     fav_on_edited.modified_at_us = Some(1_700_000_200_000_000);
     fav_on_edited.revision_stamp = Some("1700000200000:1:3024x3024".to_owned());
-    let t_fav = store.begin_scan("ios:main", "s-fav", ScanKind::Incremental, None, 1400)?;
+    let t_fav = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "s-fav",
+        ScanKind::Incremental,
+        None,
+        1400,
+    )?;
     store.apply_asset_batch(&t_fav, &[fav_on_edited])?;
     store.complete_scan(
         &t_fav,
@@ -817,11 +1003,17 @@ fn noop_incremental_upsert_suppresses_change_seq_and_adjustment_hash_lifecycle()
         Some("b647c691")
     );
 
-    // Revert to Original (has_adjustments: true -> false) clears adjustment_hash automatically!
     let mut reverted = asset;
     reverted.modified_at_us = Some(1_700_000_300_000_000);
     reverted.revision_stamp = Some("1700000300000:0:4032x3024".to_owned());
-    let t_rev = store.begin_scan("ios:main", "s-rev", ScanKind::Incremental, None, 1500)?;
+    let t_rev = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "s-rev",
+        ScanKind::Incremental,
+        None,
+        1500,
+    )?;
     store.apply_asset_batch(&t_rev, &[reverted])?;
     store.complete_scan(
         &t_rev,
@@ -843,7 +1035,6 @@ fn captures_ios_playback_bursts_favorites_and_android_raw_jpeg_lineage() -> Test
     let store = LocalGalleryStore::open(dir.path().join("local_gallery.db"))?;
     let store_id = store.identity().store_id;
 
-    // 1. iOS animated + burst + favorite metadata round-trip and favorite toggle change_seq.
     let mut burst_cover = ios_asset("IOS-BURST-1", 1_700_000_000_000_000, "r1");
     burst_cover.media_type = MediaType::LivePhoto;
     burst_cover.subtypes_mask = (1 << 3) | (1 << 4);
@@ -857,7 +1048,14 @@ fn captures_ios_playback_bursts_favorites_and_android_raw_jpeg_lineage() -> Test
     burst_member.burst_id = Some("BURST-UUID-1".to_owned());
     burst_member.represents_burst = false;
 
-    let t1 = store.begin_scan("ios:main", "ios-1", ScanKind::Full, None, 1000)?;
+    let t1 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "ios-1",
+        ScanKind::Full,
+        None,
+        1000,
+    )?;
     store.apply_asset_batch(&t1, &[burst_cover.clone(), burst_member])?;
     store.complete_scan(
         &t1,
@@ -875,7 +1073,7 @@ fn captures_ios_playback_bursts_favorites_and_android_raw_jpeg_lineage() -> Test
     let cover_row = ios_page
         .items
         .iter()
-        .find(|i| i.ios_local_id.as_deref() == Some("IOS-BURST-1"))
+        .find(|i| photokit_id(&i.locator) == Some("IOS-BURST-1"))
         .ok_or("missing burst cover")?;
     assert_eq!(cover_row.subtypes_mask, (1 << 3) | (1 << 4));
     assert_eq!(cover_row.playback_style, PlaybackStyle::VideoLooping);
@@ -885,7 +1083,14 @@ fn captures_ios_playback_bursts_favorites_and_android_raw_jpeg_lineage() -> Test
 
     let seq_before_fav = store.changes_since(&store_id, 0, 50)?.max_change_seq;
     burst_cover.is_favorite = true;
-    let t2 = store.begin_scan("ios:main", "ios-2", ScanKind::Incremental, None, 1200)?;
+    let t2 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "ios-2",
+        ScanKind::Incremental,
+        None,
+        1200,
+    )?;
     store.apply_asset_batch(&t2, &[burst_cover])?;
     store.complete_scan(
         &t2,
@@ -900,7 +1105,6 @@ fn captures_ios_playback_bursts_favorites_and_android_raw_jpeg_lineage() -> Test
     assert!(fav_delta.sources[0].is_favorite);
     assert_eq!(fav_delta.sources[0].observation_gen, 1);
 
-    // 2. Android Pixel RAW+JPEG pair sharing original_document_id + slo-mo capture_fps_milli + instance_id edit.
     let mut raw_cover = android_asset(
         AndroidIdentity {
             volume_name: "external_primary".to_owned(),
@@ -955,6 +1159,7 @@ fn captures_ios_playback_bursts_favorites_and_android_raw_jpeg_lineage() -> Test
 
     let ta1 = store.begin_scan(
         "external_primary",
+        SourceKind::MediaStore,
         "and-raw-1",
         ScanKind::Full,
         Some("ms-1"),
@@ -988,11 +1193,12 @@ fn captures_ios_playback_bursts_favorites_and_android_raw_jpeg_lineage() -> Test
     assert_eq!(slomo_row.capture_fps_milli, Some(240_000));
     assert!(slomo_row.is_drm);
 
-    // Editing raw_cover changes instance_id -> bumps observation_gen.
+    // Editing raw_cover changes instance_id -> bumps observation_gen, without bumping unchanged Camera album.
     let seq_before_edit = store.changes_since(&store_id, 0, 50)?.max_change_seq;
     raw_cover.instance_id = Some("xmp.iid:v2".to_owned());
     let ta2 = store.begin_scan(
         "external_primary",
+        SourceKind::MediaStore,
         "and-raw-2",
         ScanKind::Incremental,
         Some("ms-1"),
@@ -1009,6 +1215,7 @@ fn captures_ios_playback_bursts_favorites_and_android_raw_jpeg_lineage() -> Test
     )?;
     let edit_delta = store.changes_since(&store_id, seq_before_edit, 50)?;
     assert_eq!(edit_delta.sources.len(), 1);
+    assert!(edit_delta.albums.is_empty());
     assert_eq!(edit_delta.sources[0].observation_gen, 2);
     assert_eq!(
         edit_delta.sources[0].instance_id.as_deref(),
@@ -1018,33 +1225,134 @@ fn captures_ios_playback_bursts_favorites_and_android_raw_jpeg_lineage() -> Test
 }
 
 #[test]
-fn ddl_hash_mismatch_and_legacy_meta_trigger_schema_reset() -> TestResult {
+fn changes_since_unified_pagination_never_skips_rows() -> TestResult {
+    let dir = tempdir()?;
+    let store = LocalGalleryStore::open(dir.path().join("local_gallery.db"))?;
+    let store_id = store.identity().store_id;
+
+    // Create 2 sources (seq 1, 2) and 1 album (seq 3).
+    let t1 = store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "s1",
+        ScanKind::Full,
+        None,
+        1000,
+    )?;
+    store.apply_asset_batch(
+        &t1,
+        &[ios_asset("A", 1000, "r1"), ios_asset("B", 2000, "r1")],
+    )?;
+    store.apply_ios_album_event(
+        &t1,
+        &IosAlbumEvent::AlbumBegin {
+            album: ScannedAlbum {
+                album_key: "ALB-1".to_owned(),
+                source_kind: SourceKind::PhotoKit,
+                title: "Album 1".to_owned(),
+                album_kind: "user".to_owned(),
+                relative_path: None,
+                bucket_id: None,
+                is_cloud_shared: false,
+            },
+        },
+    )?;
+    store.complete_scan(
+        &t1,
+        &ScanCompletionOutcome::FullCompleted {
+            checkpoint_blob: b"c1".to_vec(),
+            unseen_policy: UnseenPolicy::MarkDeletedOrHidden,
+            media_store_version: None,
+            android_albums: vec![],
+            completed_at_us: 1100,
+        },
+    )?;
+
+    // Page with limit = 1: must return seq 1, then seq 2, then seq 3 with ZERO skips!
+    let mut cursor = 0_i64;
+    let mut seen_seqs = Vec::new();
+    let mut seen_sources = 0_usize;
+    let mut seen_albums = 0_usize;
+    loop {
+        let batch = store.changes_since(&store_id, cursor, 1)?;
+        for s in &batch.sources {
+            seen_seqs.push(s.change_seq);
+            seen_sources += 1;
+        }
+        for a in &batch.albums {
+            seen_seqs.push(a.change_seq);
+            seen_albums += 1;
+        }
+        cursor = batch.next_change_seq;
+        if !batch.has_more {
+            assert_eq!(cursor, batch.max_change_seq);
+            break;
+        }
+    }
+    assert_eq!(seen_seqs, vec![1, 2, 3]);
+    assert_eq!(seen_sources, 2);
+    assert_eq!(seen_albums, 1);
+    Ok(())
+}
+
+#[test]
+fn locator_validation_and_strict_reset_preserve_non_corrupt_files() -> TestResult {
     let dir = tempdir()?;
     let db_path = dir.path().join("local_gallery.db");
 
     let store = LocalGalleryStore::open(&db_path)?;
     let original_id = store.identity();
     assert_eq!(original_id.schema_version, 1);
+
+    // Mismatched source_kind or volume_name is rejected cleanly.
+    let t_and = store.begin_scan(
+        "external_primary",
+        SourceKind::MediaStore,
+        "and-1",
+        ScanKind::Full,
+        None,
+        1000,
+    )?;
+    assert!(matches!(
+        store.apply_asset_batch(&t_and, &[ios_asset("IOS-WRONG", 1000, "r1")]),
+        Err(Error::InvalidLocator(_))
+    ));
+    assert!(matches!(
+        store.apply_asset_batch(
+            &t_and,
+            &[android_asset(
+                AndroidIdentity {
+                    volume_name: "sd_card_1".to_owned(),
+                    media_store_id: 1,
+                    generation_added: 1,
+                },
+                "DCIM/Camera/",
+                "WRONG.jpg",
+                100,
+                Some(1000),
+                1000,
+            )]
+        ),
+        Err(Error::InvalidLocator(_))
+    ));
     drop(store);
 
-    // Mutating ddl_hash simulates any DDL change during -unstable development.
+    // Mutating ddl_hash triggers SchemaResetRequired and open_or_reset rebuilds cleanly.
     let conn = rusqlite::Connection::open(&db_path)?;
     conn.execute(
         "UPDATE local_library_meta SET ddl_hash = '0000000000000000' WHERE singleton = 1",
         [],
     )?;
     drop(conn);
-
     assert!(matches!(
         LocalGalleryStore::open(&db_path),
         Err(Error::SchemaResetRequired { .. })
     ));
     let reset = LocalGalleryStore::open_or_reset(&db_path)?;
     assert_ne!(reset.identity().store_id, original_id.store_id);
-    assert_eq!(reset.identity().schema_version, 1);
     drop(reset);
 
-    // Legacy pre-ddl_hash DB on disk also triggers SchemaResetRequired and resets cleanly.
+    // Legacy pre-ddl_hash DB also resets cleanly.
     let legacy_path = dir.path().join("legacy_local_gallery.db");
     let legacy = rusqlite::Connection::open(&legacy_path)?;
     legacy.execute_batch(
@@ -1057,13 +1365,61 @@ fn ddl_hash_mismatch_and_legacy_meta_trigger_schema_reset() -> TestResult {
          INSERT INTO local_library_meta VALUES (1, 'old-store', 2, 1);",
     )?;
     drop(legacy);
-
     assert!(matches!(
         LocalGalleryStore::open(&legacy_path),
         Err(Error::SchemaResetRequired { .. })
     ));
     let rebuilt = LocalGalleryStore::open_or_reset(&legacy_path)?;
     assert_ne!(rebuilt.identity().store_id, "old-store");
-    assert_eq!(rebuilt.identity().schema_version, 1);
+    drop(rebuilt);
+
+    // Corrupt garbage file (SQLITE_NOTADB) resets cleanly.
+    let corrupt_path = dir.path().join("corrupt.db");
+    fs::write(&corrupt_path, b"this is not a sqlite database at all")?;
+    let from_corrupt = LocalGalleryStore::open_or_reset(&corrupt_path)?;
+    assert_eq!(from_corrupt.identity().schema_version, 1);
+    drop(from_corrupt);
+
+    // Non-corrupt error (path is a directory -> SQLITE_CANTOPEN) MUST NOT delete it!
+    let dir_as_db = dir.path().join("not_a_file.db");
+    fs::create_dir(&dir_as_db)?;
+    assert!(matches!(
+        LocalGalleryStore::open_or_reset(&dir_as_db),
+        Err(Error::Sqlite(_))
+    ));
+    assert!(dir_as_db.is_dir());
+
+    // Unknown persisted enum value fails closed instead of silently decoding as MediaStore.
+    let bad_enum_path = dir.path().join("bad_enum.db");
+    let bad_store = LocalGalleryStore::open(&bad_enum_path)?;
+    let t_ok = bad_store.begin_scan(
+        "ios:main",
+        SourceKind::PhotoKit,
+        "s1",
+        ScanKind::Full,
+        None,
+        1000,
+    )?;
+    bad_store.apply_asset_batch(&t_ok, &[ios_asset("A", 1000, "r1")])?;
+    bad_store.complete_scan(
+        &t_ok,
+        &ScanCompletionOutcome::FullCompleted {
+            checkpoint_blob: b"c1".to_vec(),
+            unseen_policy: UnseenPolicy::MarkDeletedOrHidden,
+            media_store_version: None,
+            android_albums: vec![],
+            completed_at_us: 1100,
+        },
+    )?;
+    drop(bad_store);
+    let raw = rusqlite::Connection::open(&bad_enum_path)?;
+    raw.execute("UPDATE local_sources SET availability = 99", [])?;
+    drop(raw);
+    let reopened = LocalGalleryStore::open(&bad_enum_path)?;
+    assert!(
+        reopened
+            .changes_since(&reopened.identity().store_id, 0, 10)
+            .is_err()
+    );
     Ok(())
 }

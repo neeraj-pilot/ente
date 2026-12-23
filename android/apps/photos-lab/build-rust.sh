@@ -29,6 +29,10 @@ grep -q "uniffi_accounts_fn_" <<< "$symbols" || {
     echo "error: Missing re-exported accounts UniFFI symbols in $lib" >&2
     exit 1
 }
+grep -q "uniffi_local_media_unstable_fn_" <<< "$symbols" || {
+    echo "error: Missing re-exported local_media_unstable UniFFI symbols in $lib" >&2
+    exit 1
+}
 grep -q "uniffi_photos_lab_unstable_fn_" <<< "$symbols" || {
     echo "error: Missing photos_lab_unstable UniFFI symbols in $lib" >&2
     exit 1

@@ -1,4 +1,5 @@
 import EnteAccounts
+import EnteLocalMediaUnstable
 import Foundation
 import XCTest
 
@@ -24,6 +25,7 @@ final class BindingTests: XCTestCase {
 
         let ticket = try localStore.beginScan(
             scopeKey: "ios:main",
+            sourceKind: .photoKit,
             scanId: "scan-1",
             kind: .full,
             mediaStoreVersion: nil,
@@ -48,7 +50,7 @@ final class BindingTests: XCTestCase {
 
         let page = try localStore.queryVisiblePage(scopeKey: "ios:main", cursor: nil, limit: 10)
         XCTAssertEqual(page.items.count, 2)
-        let itemB = try XCTUnwrap(page.items.first { $0.iosLocalId == "IOS-B" })
+        let itemB = try XCTUnwrap(page.items.first { $0.locator == .photoKit(localId: "IOS-B") })
         XCTAssertTrue(
             try localStore.checkAssetVisible(
                 sourceId: itemB.sourceId,
@@ -57,7 +59,8 @@ final class BindingTests: XCTestCase {
         )
 
         // Narrowing permission immediately hides B and invalidates delayed preview checks.
-        let newEpoch = try localStore.notifyPermissionNarrowed(scopeKey: "ios:main", nowUs: 3000)
+        let newEpoch = try localStore.notifyPermissionNarrowed(
+            scopeKey: "ios:main", sourceKind: .photoKit, nowUs: 3000)
         XCTAssertEqual(newEpoch, itemB.visibilityEpoch + 1)
         let quarantined = try localStore.queryVisiblePage(
             scopeKey: "ios:main", cursor: nil, limit: 10
@@ -87,11 +90,9 @@ final class BindingTests: XCTestCase {
         func remove(item: AccountItem) throws {}
     }
 
-    private func makeAsset(id: String, captureUs: Int64) -> LocalScannedAsset {
-        LocalScannedAsset(
-            platformKind: .ios,
-            iosLocalId: id,
-            androidIdentity: nil,
+    private func makeAsset(id: String, captureUs: Int64) -> ScannedAsset {
+        ScannedAsset(
+            locator: .photoKit(localId: id),
             mediaType: .image,
             subtypesMask: 0,
             playbackStyle: .image,

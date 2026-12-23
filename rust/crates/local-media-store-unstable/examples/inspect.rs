@@ -1,7 +1,7 @@
 use std::env;
 use std::error::Error;
 
-use ente_photos_store_unstable::LocalGalleryStore;
+use ente_local_media_store_unstable::LocalGalleryStore;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = env::args().skip(1);
@@ -14,12 +14,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     match cmd.as_str() {
         "stats" => {
             let id = store.identity();
+            let scopes = store.list_scopes()?;
             let page = store.query_visible_page(None, None, 100)?;
             let albums = store.list_albums(None)?;
             println!(
-                "store_id={} schema_version={} sample_visible={} albums={}",
+                "store_id={} schema_version={} scopes={} sample_visible={} albums={}",
                 id.store_id,
                 id.schema_version,
+                scopes.len(),
                 page.items.len(),
                 albums.len()
             );
@@ -49,9 +51,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             let id = store.identity();
             let changes = store.changes_since(&id.store_id, 0, 100)?;
             println!(
-                "store_id={} max_change_seq={} sources={} albums={}",
+                "store_id={} max_change_seq={} next_change_seq={} has_more={} sources={} albums={}",
                 changes.store_id,
                 changes.max_change_seq,
+                changes.next_change_seq,
+                changes.has_more,
                 changes.sources.len(),
                 changes.albums.len()
             );

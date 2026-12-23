@@ -30,8 +30,8 @@ import androidx.compose.ui.unit.dp
 import io.ente.components.EnteSpacing
 import io.ente.components.EnteTypography
 import io.ente.components.LocalEntePalette
-import io.ente.photos.lab.bindings.LocalMediaType
-import io.ente.photos.lab.bindings.LocalVisibleAsset
+import io.ente.localmedia.bindings.MediaType
+import io.ente.localmedia.bindings.VisibleAsset
 import java.util.Locale
 
 @Composable
@@ -81,7 +81,7 @@ internal fun LocalGalleryGrid(
 }
 
 @Composable
-private fun LocalAssetTile(gallery: LocalGalleryModel, asset: LocalVisibleAsset) {
+private fun LocalAssetTile(gallery: LocalGalleryModel, asset: VisibleAsset) {
     val palette = LocalEntePalette.current
     var bitmap by remember(asset.sourceId, asset.visibilityEpoch) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(asset.sourceId, asset.visibilityEpoch) {
@@ -97,7 +97,7 @@ private fun LocalAssetTile(gallery: LocalGalleryModel, asset: LocalVisibleAsset)
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        if (asset.mediaType == LocalMediaType.VIDEO) {
+        if (asset.mediaType == MediaType.VIDEO) {
             asset.durationMs?.let { ms ->
                 val secs = (ms / 1_000L).coerceAtLeast(0L)
                 val label = String.format(Locale.US, "%d:%02d", secs / 60L, secs % 60L)

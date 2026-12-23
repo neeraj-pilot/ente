@@ -5,6 +5,10 @@ use crate::{Error, LocalStoreIdentity, Result};
 
 pub const SCHEMA_VERSION: i64 = 1;
 
+/// Included in `ddl_hash()` so enum/value-encoding revisions trigger an
+/// automatic `-unstable` index rebuild alongside DDL text changes.
+const VALUE_ENCODING_FINGERPRINT: &str = "source_kind=photokit|media_store;media_type=0..3;playback=0..6;avail=0..5;cap=os_capture|exif_dto|none;disp=capture|modified|added|first_seen";
+
 const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS local_library_meta (
     singleton       INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -16,6 +20,7 @@ CREATE TABLE IF NOT EXISTS local_library_meta (
 
 CREATE TABLE IF NOT EXISTS local_library_state (
     scope_key              TEXT PRIMARY KEY,
+    source_kind            TEXT NOT NULL CHECK (source_kind IN ('photokit', 'media_store')),
     library_epoch          INTEGER NOT NULL DEFAULT 1,
     visibility_epoch       INTEGER NOT NULL DEFAULT 1,
     media_store_version    TEXT,
@@ -31,8 +36,8 @@ CREATE TABLE IF NOT EXISTS local_sources (
     change_seq                INTEGER NOT NULL,
     scope_key                 TEXT NOT NULL,
     library_epoch             INTEGER NOT NULL,
-    platform_kind             TEXT NOT NULL,
-    ios_local_id              TEXT,
+    source_kind               TEXT NOT NULL CHECK (source_kind IN ('photokit', 'media_store')),
+    photokit_local_id         TEXT,
     volume_name               TEXT,
     media_store_id            INTEGER,
     generation_added          INTEGER,
@@ -76,12 +81,25 @@ CREATE TABLE IF NOT EXISTS local_sources (
     video_hash                TEXT,
     hash_obs_gen              INTEGER,
     observation_gen           INTEGER NOT NULL DEFAULT 1,
-    availability              INTEGER NOT NULL DEFAULT 0
+    availability              INTEGER NOT NULL DEFAULT 0,
+    CHECK (
+        (source_kind = 'photokit'
+            AND photokit_local_id IS NOT NULL
+            AND volume_name IS NULL
+            AND media_store_id IS NULL
+            AND generation_added IS NULL)
+        OR
+        (source_kind = 'media_store'
+            AND photokit_local_id IS NULL
+            AND volume_name IS NOT NULL
+            AND media_store_id IS NOT NULL
+            AND generation_added IS NOT NULL)
+    )
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_ls_ios
-    ON local_sources(library_epoch, ios_local_id)
-    WHERE ios_local_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ls_photokit
+    ON local_sources(scope_key, library_epoch, photokit_local_id)
+    WHERE photokit_local_id IS NOT NULL;
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ls_android
     ON local_sources(library_epoch, volume_name, media_store_id, generation_added)
@@ -118,17 +136,18 @@ CREATE INDEX IF NOT EXISTS idx_ls_android_orig_doc
     WHERE original_document_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS device_albums (
-    album_key        TEXT PRIMARY KEY,
-    scope_key        TEXT NOT NULL,
-    platform_kind    TEXT NOT NULL,
-    title            TEXT NOT NULL,
-    album_kind       TEXT NOT NULL,
-    relative_path    TEXT,
-    bucket_id        TEXT,
-    is_cloud_shared  INTEGER NOT NULL DEFAULT 0,
-    last_seen_scan_id TEXT,
-    change_seq       INTEGER NOT NULL,
-    is_deleted       INTEGER NOT NULL DEFAULT 0
+    album_key                 TEXT PRIMARY KEY,
+    scope_key                 TEXT NOT NULL,
+    source_kind               TEXT NOT NULL CHECK (source_kind IN ('photokit', 'media_store')),
+    title                     TEXT NOT NULL,
+    album_kind                TEXT NOT NULL,
+    relative_path             TEXT,
+    bucket_id                 TEXT,
+    is_cloud_shared           INTEGER NOT NULL DEFAULT 0,
+    last_seen_scan_id         TEXT,
+    verified_visibility_epoch INTEGER NOT NULL DEFAULT 0,
+    change_seq                INTEGER NOT NULL,
+    is_deleted                INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_da_scope
@@ -149,20 +168,26 @@ CREATE INDEX IF NOT EXISTS idx_dam_source
 "#;
 
 pub fn configure_connection(conn: &Connection) -> Result<()> {
+    // Set busy_timeout first so journal_mode = WAL waits instead of failing immediately
+    // when another connection is opening or checkpointing the database.
     conn.execute_batch(
-        "PRAGMA foreign_keys = ON;\n\
+        "PRAGMA busy_timeout = 5000;\n\
+         PRAGMA foreign_keys = ON;\n\
          PRAGMA journal_mode = WAL;\n\
          PRAGMA synchronous = FULL;\n\
          PRAGMA temp_store = MEMORY;\n\
-         PRAGMA secure_delete = ON;\n\
-         PRAGMA busy_timeout = 5000;",
+         PRAGMA secure_delete = ON;",
     )?;
     Ok(())
 }
 
 fn ddl_hash() -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &byte in DDL.as_bytes() {
+    for &byte in DDL
+        .as_bytes()
+        .iter()
+        .chain(VALUE_ENCODING_FINGERPRINT.as_bytes())
+    {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }

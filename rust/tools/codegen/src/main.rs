@@ -38,6 +38,8 @@ impl<'a> UniffiCrate<'a> {
 #[derive(Clone, Copy)]
 enum NativeTarget {
     All,
+    Accounts,
+    LocalMedia,
     PhotosLab,
     Ensu,
     Cast,
@@ -64,6 +66,8 @@ fn run() -> Result<(), DynError> {
         Some("native") => {
             let target = match args.next().as_deref() {
                 None => NativeTarget::All,
+                Some("accounts") => NativeTarget::Accounts,
+                Some("local-media") => NativeTarget::LocalMedia,
                 Some("photos-lab") => NativeTarget::PhotosLab,
                 Some("ensu") => NativeTarget::Ensu,
                 Some("cast") => NativeTarget::Cast,
@@ -98,22 +102,25 @@ fn run() -> Result<(), DynError> {
 }
 
 fn usage_error() -> DynError {
-    "usage: cargo codegen <native [photos-lab|ensu|cast]|frb [auth|photos|locker]|napi>".into()
+    "usage: cargo codegen <native [accounts|local-media|photos-lab|ensu|cast]|frb [auth|photos|locker]|napi>".into()
 }
 
 fn generate_native(target: NativeTarget) -> Result<(), DynError> {
     let rust_root = rust_root()?;
 
-    if matches!(target, NativeTarget::All | NativeTarget::PhotosLab) {
-        let library_dir = rust_root.join("bindings/uniffi/photos-lab-unstable");
+    if matches!(
+        target,
+        NativeTarget::All | NativeTarget::Accounts | NativeTarget::PhotosLab
+    ) {
+        let library_dir = rust_root.join("bindings/uniffi/accounts");
         build_host_library(&library_dir)?;
 
         let accounts = UniffiCrate {
-            library_name: "photos_lab_unstable",
+            library_name: "accounts",
             crate_name: "accounts",
             swift_module: "EnteAccounts",
             swift_imports: &[],
-            library_dir: library_dir.clone(),
+            library_dir,
         };
         let package = "apple/packages/EnteAccounts";
         let ffi = format!("{package}/Bindings/Generated");
@@ -131,6 +138,43 @@ fn generate_native(target: NativeTarget) -> Result<(), DynError> {
             "android/packages/accounts-runtime/generated",
             "io/ente/accounts/bindings/accounts.kt",
         )?;
+    }
+
+    if matches!(
+        target,
+        NativeTarget::All | NativeTarget::LocalMedia | NativeTarget::PhotosLab
+    ) {
+        let library_dir = rust_root.join("bindings/uniffi/local-media-unstable");
+        build_host_library(&library_dir)?;
+
+        let local_media = UniffiCrate {
+            library_name: "local_media_unstable",
+            crate_name: "local_media_unstable",
+            swift_module: "EnteLocalMediaUnstable",
+            swift_imports: &[],
+            library_dir,
+        };
+        let package = "apple/packages/EnteLocalMediaUnstable";
+        let ffi = format!("{package}/Bindings/Generated");
+        generate_swift_prebuild(&local_media, &ffi)?;
+        let swift = repo_root()?
+            .join(package)
+            .join("Sources/EnteLocalMediaUnstable/Generated");
+        write_generated_gitignore(&swift)?;
+        fs::rename(
+            repo_root()?.join(&ffi).join("EnteLocalMediaUnstable.swift"),
+            swift.join("local_media_unstable.swift"),
+        )?;
+        generate_kotlin_prebuild(
+            &local_media,
+            "android/packages/local-media-unstable/generated",
+            "io/ente/localmedia/bindings/local_media_unstable.kt",
+        )?;
+    }
+
+    if matches!(target, NativeTarget::All | NativeTarget::PhotosLab) {
+        let library_dir = rust_root.join("bindings/uniffi/photos-lab-unstable");
+        build_host_library(&library_dir)?;
 
         let photos_lab = UniffiCrate {
             library_name: "photos_lab_unstable",

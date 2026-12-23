@@ -1,5 +1,6 @@
 import EnteComponents
 import EnteDeviceMedia
+import EnteLocalMediaUnstable
 import SwiftUI
 import UIKit
 
@@ -69,7 +70,7 @@ struct LocalGalleryGridView: View {
 
 private struct LocalAssetTile: View {
     let gallery: LocalGalleryModel
-    let asset: LocalVisibleAsset
+    let asset: VisibleAsset
     @State private var image: UIImage?
     @State private var isCloudOnlyThumb = false
 
@@ -106,7 +107,8 @@ private struct LocalAssetTile: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .task(id: "\(asset.sourceId)-\(asset.visibilityEpoch)-\(asset.revisionStamp ?? "")") {
-            guard let localId = asset.iosLocalId, gallery.isAssetStillVisible(asset) else {
+            guard case .photoKit(let localId) = asset.locator, gallery.isAssetStillVisible(asset)
+            else {
                 image = nil
                 return
             }

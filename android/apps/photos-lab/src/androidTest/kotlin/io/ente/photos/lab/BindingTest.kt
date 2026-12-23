@@ -1,18 +1,19 @@
 package io.ente.photos.lab
 
 import androidx.test.platform.app.InstrumentationRegistry
-import io.ente.photos.lab.bindings.LocalAndroidIdentity
-import io.ente.photos.lab.bindings.LocalAssetAvailability
-import io.ente.photos.lab.bindings.LocalCaptureTimeSource
-import io.ente.photos.lab.bindings.LocalDisplayTimeSource
-import io.ente.photos.lab.bindings.LocalMediaType
-import io.ente.photos.lab.bindings.LocalPlatformKind
-import io.ente.photos.lab.bindings.LocalPlaybackStyle
-import io.ente.photos.lab.bindings.LocalScanCompletionOutcome
-import io.ente.photos.lab.bindings.LocalScanKind
-import io.ente.photos.lab.bindings.LocalScannedAsset
-import io.ente.photos.lab.bindings.LocalUnseenPolicy
-import io.ente.photos.lab.bindings.RustLocalGalleryStore
+import io.ente.localmedia.bindings.AndroidIdentity
+import io.ente.localmedia.bindings.AssetAvailability
+import io.ente.localmedia.bindings.AssetLocator
+import io.ente.localmedia.bindings.CaptureTimeSource
+import io.ente.localmedia.bindings.DisplayTimeSource
+import io.ente.localmedia.bindings.MediaType
+import io.ente.localmedia.bindings.PlaybackStyle
+import io.ente.localmedia.bindings.RustLocalGalleryStore
+import io.ente.localmedia.bindings.ScanCompletionOutcome
+import io.ente.localmedia.bindings.ScanKind
+import io.ente.localmedia.bindings.ScannedAsset
+import io.ente.localmedia.bindings.SourceKind
+import io.ente.localmedia.bindings.UnseenPolicy
 import java.io.File
 import java.util.UUID
 import org.junit.Assert.assertEquals
@@ -41,8 +42,9 @@ class BindingTest {
             val ticket =
                 store.beginScan(
                     scopeKey = "external_primary",
+                    sourceKind = SourceKind.MEDIA_STORE,
                     scanId = "scan-1",
-                    kind = LocalScanKind.FULL,
+                    kind = ScanKind.FULL,
                     mediaStoreVersion = "v1",
                     nowUs = 1000L,
                 )
@@ -57,9 +59,9 @@ class BindingTest {
             val completed =
                 store.completeScan(
                     ticket,
-                    LocalScanCompletionOutcome.FullCompleted(
+                    ScanCompletionOutcome.FullCompleted(
                         checkpointBlob = "cp-1".toByteArray(),
-                        unseenPolicy = LocalUnseenPolicy.MARK_DELETED_OR_HIDDEN,
+                        unseenPolicy = UnseenPolicy.MARK_DELETED_OR_HIDDEN,
                         mediaStoreVersion = "v1",
                         androidAlbums = emptyList(),
                         completedAtUs = 2000L,
@@ -72,9 +74,11 @@ class BindingTest {
             val item20 = page.items.first { it.displayName == "IMG_20.jpg" }
             assertTrue(store.checkAssetVisible(item20.sourceId, item20.visibilityEpoch))
 
-            val newEpoch = store.notifyPermissionNarrowed("external_primary", 3000L)
+            val newEpoch =
+                store.notifyPermissionNarrowed("external_primary", SourceKind.MEDIA_STORE, 3000L)
             assertEquals(item20.visibilityEpoch + 1L, newEpoch)
             assertTrue(store.queryVisiblePage("external_primary", null, 10u).items.isEmpty())
+            assertTrue(store.listAlbums("external_primary").isEmpty())
             assertFalse(store.checkAssetVisible(item20.sourceId, item20.visibilityEpoch))
         } finally {
             tempDir.deleteRecursively()
@@ -86,23 +90,24 @@ class BindingTest {
         genAdded: Long,
         name: String,
         captureUs: Long,
-    ): LocalScannedAsset =
-        LocalScannedAsset(
-            platformKind = LocalPlatformKind.ANDROID,
-            iosLocalId = null,
-            androidIdentity = LocalAndroidIdentity("external_primary", mediaStoreId, genAdded),
-            mediaType = LocalMediaType.IMAGE,
+    ): ScannedAsset =
+        ScannedAsset(
+            locator =
+                AssetLocator.MediaStore(
+                    identity = AndroidIdentity("external_primary", mediaStoreId, genAdded)
+                ),
+            mediaType = MediaType.IMAGE,
             subtypesMask = 0L,
-            playbackStyle = LocalPlaybackStyle.UNKNOWN,
+            playbackStyle = PlaybackStyle.UNKNOWN,
             sourceType = 0L,
             isIcloudShared = false,
             isHidden = false,
             isFavorite = false,
             isDrm = false,
             captureTimeUs = captureUs,
-            captureTimeSource = LocalCaptureTimeSource.OS_CAPTURE,
+            captureTimeSource = CaptureTimeSource.OS_CAPTURE,
             displayTimeUs = captureUs,
-            displayTimeSource = LocalDisplayTimeSource.CAPTURE,
+            displayTimeSource = DisplayTimeSource.CAPTURE,
             modifiedAtUs = captureUs,
             addedAtUs = captureUs,
             pixelW = 4000,
@@ -123,6 +128,6 @@ class BindingTest {
             displayName = name,
             sizeBytes = 123_456L,
             cloudId = null,
-            availability = LocalAssetAvailability.AVAILABLE,
+            availability = AssetAvailability.AVAILABLE,
         )
 }

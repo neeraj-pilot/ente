@@ -13,21 +13,22 @@ import io.ente.devicemedia.VolumeIncrementalOutcome
 import io.ente.devicemedia.VolumeResetReason
 import io.ente.devicemedia.VolumeSyncStatus
 import io.ente.devicemedia.VolumeUnseenPolicy
-import io.ente.photos.lab.bindings.LocalAndroidIdentity
-import io.ente.photos.lab.bindings.LocalAndroidLiveIdentity
-import io.ente.photos.lab.bindings.LocalAssetAvailability
-import io.ente.photos.lab.bindings.LocalCaptureTimeSource
-import io.ente.photos.lab.bindings.LocalDisplayTimeSource
-import io.ente.photos.lab.bindings.LocalMediaType
-import io.ente.photos.lab.bindings.LocalPlatformKind
-import io.ente.photos.lab.bindings.LocalPlaybackStyle
-import io.ente.photos.lab.bindings.LocalScanCompletionOutcome
-import io.ente.photos.lab.bindings.LocalScanKind
-import io.ente.photos.lab.bindings.LocalScannedAlbum
-import io.ente.photos.lab.bindings.LocalScannedAsset
-import io.ente.photos.lab.bindings.LocalStoreException
-import io.ente.photos.lab.bindings.LocalUnseenPolicy
-import io.ente.photos.lab.bindings.RustLocalGalleryStore
+import io.ente.localmedia.bindings.AndroidIdentity
+import io.ente.localmedia.bindings.AndroidLiveIdentity
+import io.ente.localmedia.bindings.AssetAvailability
+import io.ente.localmedia.bindings.AssetLocator
+import io.ente.localmedia.bindings.CaptureTimeSource
+import io.ente.localmedia.bindings.DisplayTimeSource
+import io.ente.localmedia.bindings.LocalStoreException
+import io.ente.localmedia.bindings.MediaType
+import io.ente.localmedia.bindings.PlaybackStyle
+import io.ente.localmedia.bindings.RustLocalGalleryStore
+import io.ente.localmedia.bindings.ScanCompletionOutcome
+import io.ente.localmedia.bindings.ScanKind
+import io.ente.localmedia.bindings.ScannedAlbum
+import io.ente.localmedia.bindings.ScannedAsset
+import io.ente.localmedia.bindings.SourceKind
+import io.ente.localmedia.bindings.UnseenPolicy
 import java.util.UUID
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -54,9 +55,15 @@ internal class AndroidLocalGallerySync(
         withContext(Dispatchers.IO) {
             val nowUs = nowEpochMicros()
             val scopes = LinkedHashSet<String>(trackedVolumes)
+            for (scope in store.listScopes()) {
+                if (scope.sourceKind == SourceKind.MEDIA_STORE) {
+                    scopes.add(scope.scopeKey)
+                }
+            }
             scopes.addAll(library.reader.mountedVolumes())
+            trackedVolumes.addAll(scopes)
             for (scope in scopes) {
-                store.notifyPermissionNarrowed(scope, nowUs)
+                store.notifyPermissionNarrowed(scope, SourceKind.MEDIA_STORE, nowUs)
             }
             library.clearCaches()
         }
@@ -76,6 +83,13 @@ internal class AndroidLocalGallerySync(
                 return@withContext AndroidSyncMetrics(0, 0, 0L, elapsedMs(startedAt))
             }
 
+            // Rehydrate persisted MediaStore scopes so volumes unplugged while the
+            // app was stopped are passed to inspectVolumes and marked offline.
+            for (scope in store.listScopes()) {
+                if (scope.sourceKind == SourceKind.MEDIA_STORE) {
+                    trackedVolumes.add(scope.scopeKey)
+                }
+            }
             val mounted = library.reader.mountedVolumes()
             trackedVolumes.addAll(mounted)
 
@@ -150,8 +164,9 @@ internal class AndroidLocalGallerySync(
         val ticket =
             store.beginScan(
                 scopeKey = volumeName,
+                sourceKind = SourceKind.MEDIA_STORE,
                 scanId = UUID.randomUUID().toString(),
-                kind = LocalScanKind.INCREMENTAL,
+                kind = ScanKind.INCREMENTAL,
                 mediaStoreVersion = checkpoint.mediaStoreVersion,
                 nowUs = nowEpochMicros(),
             )
@@ -174,7 +189,7 @@ internal class AndroidLocalGallerySync(
             is VolumeIncrementalOutcome.Applied -> {
                 store.completeScan(
                     ticket,
-                    LocalScanCompletionOutcome.IncrementalApplied(
+                    ScanCompletionOutcome.IncrementalApplied(
                         checkpointBlob = outcome.checkpoint.encodeToBytes(),
                         mediaStoreVersion = outcome.checkpoint.mediaStoreVersion,
                         completedAtUs = nowEpochMicros(),
@@ -194,7 +209,7 @@ internal class AndroidLocalGallerySync(
             is VolumeIncrementalOutcome.VolumeOffline -> {
                 store.completeScan(
                     ticket,
-                    LocalScanCompletionOutcome.InvalidatedTransient(
+                    ScanCompletionOutcome.InvalidatedTransient(
                         volumeOffline = true,
                         completedAtUs = nowEpochMicros(),
                     ),
@@ -205,7 +220,7 @@ internal class AndroidLocalGallerySync(
                 val report =
                     store.completeScan(
                         ticket,
-                        LocalScanCompletionOutcome.AccessLost(completedAtUs = nowEpochMicros()),
+                        ScanCompletionOutcome.AccessLost(completedAtUs = nowEpochMicros()),
                     )
                 if (report.evictPreviews) library.clearCaches()
                 IncrementalResult(checkpoint, 0)
@@ -217,8 +232,9 @@ internal class AndroidLocalGallerySync(
         val ticket =
             store.beginScan(
                 scopeKey = volumeName,
+                sourceKind = SourceKind.MEDIA_STORE,
                 scanId = UUID.randomUUID().toString(),
-                kind = LocalScanKind.FULL,
+                kind = ScanKind.FULL,
                 mediaStoreVersion = mediaStoreVersion,
                 nowUs = nowEpochMicros(),
             )
@@ -241,12 +257,12 @@ internal class AndroidLocalGallerySync(
                 val policy =
                     when (outcome.unseenPolicy) {
                         VolumeUnseenPolicy.MARK_ABSENT_FROM_INDEX ->
-                            LocalUnseenPolicy.MARK_DELETED_OR_HIDDEN
-                        VolumeUnseenPolicy.MARK_ACCESS_LOST -> LocalUnseenPolicy.MARK_ACCESS_LOST
+                            UnseenPolicy.MARK_DELETED_OR_HIDDEN
+                        VolumeUnseenPolicy.MARK_ACCESS_LOST -> UnseenPolicy.MARK_ACCESS_LOST
                     }
                 store.completeScan(
                     ticket,
-                    LocalScanCompletionOutcome.FullCompleted(
+                    ScanCompletionOutcome.FullCompleted(
                         checkpointBlob = outcome.checkpoint.encodeToBytes(),
                         unseenPolicy = policy,
                         mediaStoreVersion = outcome.checkpoint.mediaStoreVersion,
@@ -259,14 +275,14 @@ internal class AndroidLocalGallerySync(
                 val report =
                     store.completeScan(
                         ticket,
-                        LocalScanCompletionOutcome.AccessLost(completedAtUs = nowEpochMicros()),
+                        ScanCompletionOutcome.AccessLost(completedAtUs = nowEpochMicros()),
                     )
                 if (report.evictPreviews) library.clearCaches()
             }
             is VolumeFullScanOutcome.VolumeOffline -> {
                 store.completeScan(
                     ticket,
-                    LocalScanCompletionOutcome.InvalidatedTransient(
+                    ScanCompletionOutcome.InvalidatedTransient(
                         volumeOffline = true,
                         completedAtUs = nowEpochMicros(),
                     ),
@@ -295,8 +311,9 @@ internal class AndroidLocalGallerySync(
         val ticket =
             store.beginScan(
                 scopeKey = volumeName,
+                sourceKind = SourceKind.MEDIA_STORE,
                 scanId = UUID.randomUUID().toString(),
-                kind = LocalScanKind.IDENTITY_SWEEP,
+                kind = ScanKind.IDENTITY_SWEEP,
                 mediaStoreVersion = checkpoint.mediaStoreVersion,
                 nowUs = nowEpochMicros(),
             )
@@ -311,7 +328,7 @@ internal class AndroidLocalGallerySync(
                 ) { chunk ->
                     val maxId = chunk.last().mediaStoreId
                     val live = chunk.map {
-                        LocalAndroidLiveIdentity(
+                        AndroidLiveIdentity(
                             mediaStoreId = it.mediaStoreId,
                             generationAdded = it.generationAdded,
                         )
@@ -336,7 +353,7 @@ internal class AndroidLocalGallerySync(
                         .toLong()
                 store.completeScan(
                     ticket,
-                    LocalScanCompletionOutcome.IncrementalApplied(
+                    ScanCompletionOutcome.IncrementalApplied(
                         checkpointBlob = checkpoint.encodeToBytes(),
                         mediaStoreVersion = outcome.mediaStoreVersion,
                         completedAtUs = nowEpochMicros(),
@@ -354,7 +371,7 @@ internal class AndroidLocalGallerySync(
             is IdentitySweepOutcome.VolumeOffline -> {
                 store.completeScan(
                     ticket,
-                    LocalScanCompletionOutcome.InvalidatedTransient(
+                    ScanCompletionOutcome.InvalidatedTransient(
                         volumeOffline = true,
                         completedAtUs = nowEpochMicros(),
                     ),
@@ -364,7 +381,7 @@ internal class AndroidLocalGallerySync(
                 val report =
                     store.completeScan(
                         ticket,
-                        LocalScanCompletionOutcome.AccessLost(completedAtUs = nowEpochMicros()),
+                        ScanCompletionOutcome.AccessLost(completedAtUs = nowEpochMicros()),
                     )
                 if (report.evictPreviews) library.clearCaches()
             }
@@ -376,14 +393,15 @@ internal class AndroidLocalGallerySync(
         val ticket =
             store.beginScan(
                 scopeKey = volumeName,
+                sourceKind = SourceKind.MEDIA_STORE,
                 scanId = UUID.randomUUID().toString(),
-                kind = LocalScanKind.INCREMENTAL,
+                kind = ScanKind.INCREMENTAL,
                 mediaStoreVersion = null,
                 nowUs = nowEpochMicros(),
             )
         store.completeScan(
             ticket,
-            LocalScanCompletionOutcome.InvalidatedTransient(
+            ScanCompletionOutcome.InvalidatedTransient(
                 volumeOffline = true,
                 completedAtUs = nowEpochMicros(),
             ),
@@ -393,12 +411,12 @@ internal class AndroidLocalGallerySync(
     private fun resetCompletionOutcome(
         reason: VolumeResetReason,
         volumeOffline: Boolean,
-    ): LocalScanCompletionOutcome =
+    ): ScanCompletionOutcome =
         when (reason) {
             VolumeResetReason.PERMISSION_SCOPE_CHANGED,
             VolumeResetReason.PARTIAL_ACCESS_REQUIRES_FULL_RECONCILIATION,
             VolumeResetReason.VISIBILITY_CHANGED_MID_SCAN ->
-                LocalScanCompletionOutcome.InvalidatedPermissionOrVisibility(
+                ScanCompletionOutcome.InvalidatedPermissionOrVisibility(
                     completedAtUs = nowEpochMicros()
                 )
             VolumeResetReason.VOLUME_NEW_OR_REMOUNTED,
@@ -407,7 +425,7 @@ internal class AndroidLocalGallerySync(
             VolumeResetReason.FILTER_SCOPE_CHANGED,
             VolumeResetReason.VOLUME_UNMOUNTED_MID_SCAN,
             VolumeResetReason.MEDIA_STORE_CHANGED_MID_SCAN ->
-                LocalScanCompletionOutcome.InvalidatedTransient(
+                ScanCompletionOutcome.InvalidatedTransient(
                     volumeOffline = volumeOffline,
                     completedAtUs = nowEpochMicros(),
                 )
@@ -418,50 +436,51 @@ private fun nowEpochMicros(): Long = System.currentTimeMillis() * 1_000L
 
 private fun elapsedMs(startedNanos: Long): Long = (System.nanoTime() - startedNanos) / 1_000_000L
 
-private fun DeviceAsset.toLocalScannedAsset(firstSeenFallbackUs: Long): LocalScannedAsset {
+private fun DeviceAsset.toLocalScannedAsset(firstSeenFallbackUs: Long): ScannedAsset {
     val captureUs = dateTakenMillis?.takeIf { it > 0L }?.times(1_000L)
     val modifiedUs = dateModifiedSeconds?.takeIf { it > 0L }?.times(1_000_000L)
     val addedUs = dateAddedSeconds?.takeIf { it > 0L }?.times(1_000_000L)
 
     val captureSource =
-        if (captureUs != null) LocalCaptureTimeSource.OS_CAPTURE else LocalCaptureTimeSource.NONE
+        if (captureUs != null) CaptureTimeSource.OS_CAPTURE else CaptureTimeSource.NONE
     val (displayUs, displaySource) =
         when {
-            captureUs != null -> captureUs to LocalDisplayTimeSource.CAPTURE
-            modifiedUs != null -> modifiedUs to LocalDisplayTimeSource.MODIFIED
-            addedUs != null -> addedUs to LocalDisplayTimeSource.ADDED
-            else -> firstSeenFallbackUs to LocalDisplayTimeSource.FIRST_SEEN
+            captureUs != null -> captureUs to DisplayTimeSource.CAPTURE
+            modifiedUs != null -> modifiedUs to DisplayTimeSource.MODIFIED
+            addedUs != null -> addedUs to DisplayTimeSource.ADDED
+            else -> firstSeenFallbackUs to DisplayTimeSource.FIRST_SEEN
         }
 
     val mappedAvailability =
         when (status) {
-            DeviceAssetStatus.AVAILABLE -> LocalAssetAvailability.AVAILABLE
-            DeviceAssetStatus.TRASHED -> LocalAssetAvailability.TRASHED_ON_DEVICE
-            DeviceAssetStatus.PENDING -> LocalAssetAvailability.PENDING_ON_DEVICE
-            DeviceAssetStatus.UNKNOWN -> LocalAssetAvailability.PENDING_ON_DEVICE
+            DeviceAssetStatus.AVAILABLE -> AssetAvailability.AVAILABLE
+            DeviceAssetStatus.TRASHED -> AssetAvailability.TRASHED_ON_DEVICE
+            DeviceAssetStatus.PENDING -> AssetAvailability.PENDING_ON_DEVICE
+            DeviceAssetStatus.UNKNOWN -> AssetAvailability.PENDING_ON_DEVICE
         }
 
     val mappedMediaType =
         when (mediaType) {
-            DeviceMediaType.IMAGE -> LocalMediaType.IMAGE
-            DeviceMediaType.VIDEO -> LocalMediaType.VIDEO
+            DeviceMediaType.IMAGE -> MediaType.IMAGE
+            DeviceMediaType.VIDEO -> MediaType.VIDEO
         }
 
     val captureFpsMilli =
         captureFrameRate?.takeIf { it.isFinite() && it > 0f }?.let { (it * 1_000f).roundToInt() }
 
-    return LocalScannedAsset(
-        platformKind = LocalPlatformKind.ANDROID,
-        iosLocalId = null,
-        androidIdentity =
-            LocalAndroidIdentity(
-                volumeName = identity.volumeName,
-                mediaStoreId = identity.mediaStoreId,
-                generationAdded = identity.generationAdded,
+    return ScannedAsset(
+        locator =
+            AssetLocator.MediaStore(
+                identity =
+                    AndroidIdentity(
+                        volumeName = identity.volumeName,
+                        mediaStoreId = identity.mediaStoreId,
+                        generationAdded = identity.generationAdded,
+                    )
             ),
         mediaType = mappedMediaType,
         subtypesMask = 0L,
-        playbackStyle = LocalPlaybackStyle.UNKNOWN,
+        playbackStyle = PlaybackStyle.UNKNOWN,
         sourceType = 0L,
         isIcloudShared = false,
         isHidden = false,
@@ -495,10 +514,10 @@ private fun DeviceAsset.toLocalScannedAsset(firstSeenFallbackUs: Long): LocalSca
     )
 }
 
-private fun DeviceAlbum.toLocalScannedAlbum(): LocalScannedAlbum =
-    LocalScannedAlbum(
+private fun DeviceAlbum.toLocalScannedAlbum(): ScannedAlbum =
+    ScannedAlbum(
         albumKey = stableKey,
-        platformKind = LocalPlatformKind.ANDROID,
+        sourceKind = SourceKind.MEDIA_STORE,
         title = displayName,
         albumKind = "folder",
         relativePath = relativePath,
