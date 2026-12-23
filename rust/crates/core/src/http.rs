@@ -47,8 +47,161 @@ pub enum Error {
     #[error(transparent)]
     Parse(ParseError),
 
+    #[error("{0}")]
+    UnexpectedResponse(Box<UnexpectedResponse>),
+
     #[error("Request cancelled")]
     Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponseFailureKind {
+    Challenge,
+    UnexpectedContentType,
+    MalformedJson,
+}
+
+impl std::fmt::Display for ResponseFailureKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Challenge => f.write_str("challenge"),
+            Self::UnexpectedContentType => f.write_str("unexpected content type"),
+            Self::MalformedJson => f.write_str("malformed JSON"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnexpectedResponse {
+    pub status: u16,
+    pub path: String,
+    pub kind: ResponseFailureKind,
+    pub content_type: Option<String>,
+    pub cf_ray: Option<String>,
+    pub retry_after: Option<Duration>,
+}
+
+impl UnexpectedResponse {
+    pub fn is_recoverable(&self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Display for UnexpectedResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HTTP {} ({}) at {}", self.status, self.kind, self.path)
+    }
+}
+
+const MAX_HEADER_VALUE_LEN: usize = 128;
+const MAX_CF_RAY_LEN: usize = 64;
+const MAX_RETRY_AFTER_SECS: u64 = 3600;
+
+fn redact_path_ids(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for (idx, segment) in path.split('/').enumerate() {
+        if idx > 0 {
+            out.push('/');
+        }
+        if !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()) {
+            out.push_str(":id");
+        } else {
+            out.push_str(segment);
+        }
+    }
+    out
+}
+
+fn header_ascii(
+    headers: &reqwest::header::HeaderMap,
+    name: &str,
+    max_len: usize,
+) -> Option<String> {
+    let value = headers.get(name)?.to_str().ok()?.trim();
+    if value.is_empty() || value.len() > max_len || !value.is_ascii() {
+        return None;
+    }
+    Some(value.to_owned())
+}
+
+fn response_content_type(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    let raw = headers.get(reqwest::header::CONTENT_TYPE)?.to_str().ok()?;
+    let media = raw.split(';').next()?.trim();
+    if media.is_empty() || media.len() > MAX_HEADER_VALUE_LEN || !media.is_ascii() {
+        return None;
+    }
+    Some(media.to_ascii_lowercase())
+}
+
+fn response_cf_ray(headers: &reqwest::header::HeaderMap) -> Option<String> {
+    header_ascii(headers, "cf-ray", MAX_CF_RAY_LEN)
+}
+
+fn response_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let value = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    let secs: u64 = value.parse().ok()?;
+    Some(Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS)))
+}
+
+fn has_cf_mitigated(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get("cf-mitigated")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
+fn is_cloudflare_edge(headers: &reqwest::header::HeaderMap) -> bool {
+    has_cf_mitigated(headers)
+        || response_cf_ray(headers).is_some()
+        || headers
+            .get(reqwest::header::SERVER)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("cloudflare"))
+}
+
+fn is_html_content_type(content_type: Option<&str>) -> bool {
+    matches!(content_type, Some("text/html" | "application/xhtml+xml"))
+}
+
+fn is_json_content_type(content_type: Option<&str>) -> bool {
+    match content_type {
+        Some(ct) => ct == "application/json" || ct.ends_with("+json"),
+        None => false,
+    }
+}
+
+fn looks_like_html(body: &[u8]) -> bool {
+    let trimmed = body.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(body);
+    let trimmed = trimmed.trim_ascii_start();
+    let prefix = &trimmed[..trimmed.len().min(32)];
+    let Ok(text) = std::str::from_utf8(prefix) else {
+        return false;
+    };
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("<!doctype html")
+        || lower.starts_with("<html")
+        || lower.starts_with("<head")
+        || lower.starts_with("<body")
+}
+
+fn unexpected_response(
+    status: u16,
+    path: &str,
+    headers: &reqwest::header::HeaderMap,
+    kind: ResponseFailureKind,
+) -> Error {
+    Error::UnexpectedResponse(Box::new(UnexpectedResponse {
+        status,
+        path: redact_path_ids(path),
+        kind,
+        content_type: response_content_type(headers),
+        cf_ray: response_cf_ray(headers),
+        retry_after: response_retry_after(headers),
+    }))
 }
 
 pub trait AsHttpError {
@@ -247,6 +400,14 @@ impl Error {
     pub fn status_code(&self) -> Option<u16> {
         match self {
             Error::Http { status, .. } | Error::Api { status, .. } => Some(*status),
+            Error::UnexpectedResponse(response) => Some(response.status),
+            _ => None,
+        }
+    }
+
+    pub fn unexpected_response(&self) -> Option<&UnexpectedResponse> {
+        match self {
+            Error::UnexpectedResponse(response) => Some(response),
             _ => None,
         }
     }
@@ -273,6 +434,7 @@ impl Error {
             Error::Http { status, .. } | Error::Api { status, .. } => {
                 *status == 429 || *status >= 500
             }
+            Error::UnexpectedResponse(response) => response.status == 429 || response.status >= 500,
             Error::Parse(_) | Error::Cancelled => false,
         }
     }
@@ -649,6 +811,13 @@ impl Response {
         self.inner.headers()
     }
 
+    pub fn is_proxy_challenge(&self) -> bool {
+        let headers = self.inner.headers();
+        has_cf_mitigated(headers)
+            || (is_cloudflare_edge(headers)
+                && is_html_content_type(response_content_type(headers).as_deref()))
+    }
+
     pub fn error_for_status(self) -> Result<SuccessResponse, Error> {
         if self.inner.status().is_success() {
             Ok(SuccessResponse {
@@ -656,10 +825,21 @@ impl Response {
                 cancel: self.cancel,
             })
         } else {
-            Err(Error::Http {
-                status: self.inner.status().as_u16(),
-                path: self.inner.url().path().to_owned(),
-            })
+            let status = self.inner.status().as_u16();
+            let path = self.inner.url().path().to_owned();
+            let headers = self.inner.headers();
+            if has_cf_mitigated(headers)
+                || (is_cloudflare_edge(headers)
+                    && is_html_content_type(response_content_type(headers).as_deref()))
+            {
+                return Err(unexpected_response(
+                    status,
+                    &path,
+                    headers,
+                    ResponseFailureKind::Challenge,
+                ));
+            }
+            Err(Error::Http { status, path })
         }
     }
 
@@ -672,6 +852,15 @@ impl Response {
         }
         let status = self.status();
         let path = self.inner.url().path().to_owned();
+        let headers = self.inner.headers().clone();
+        if has_cf_mitigated(&headers) {
+            return Err(unexpected_response(
+                status,
+                &path,
+                &headers,
+                ResponseFailureKind::Challenge,
+            ));
+        }
         let body = race_cancel(self.cancel.as_ref(), self.inner.bytes())
             .await
             .ok_or(Error::Cancelled)??;
@@ -682,7 +871,19 @@ impl Response {
                 code: envelope.code,
                 message: envelope.message,
             }),
-            Err(_) => Err(Error::Http { status, path }),
+            Err(_) => {
+                let ct = response_content_type(&headers);
+                let cloudflare = is_cloudflare_edge(&headers);
+                if is_html_content_type(ct.as_deref()) || (cloudflare && looks_like_html(&body)) {
+                    let kind = if cloudflare {
+                        ResponseFailureKind::Challenge
+                    } else {
+                        ResponseFailureKind::UnexpectedContentType
+                    };
+                    return Err(unexpected_response(status, &path, &headers, kind));
+                }
+                Err(Error::Http { status, path })
+            }
         }
     }
 }
@@ -698,11 +899,70 @@ impl SuccessResponse {
         self.inner.headers()
     }
 
+    pub fn ensure_not_html(self) -> Result<Self, Error> {
+        let headers = self.inner.headers();
+        let ct = response_content_type(headers);
+        let mitigated = has_cf_mitigated(headers);
+        if mitigated || is_html_content_type(ct.as_deref()) {
+            let status = self.inner.status().as_u16();
+            let path = self.inner.url().path();
+            let kind = if mitigated || is_cloudflare_edge(headers) {
+                ResponseFailureKind::Challenge
+            } else {
+                ResponseFailureKind::UnexpectedContentType
+            };
+            return Err(unexpected_response(status, path, headers, kind));
+        }
+        Ok(self)
+    }
+
     pub async fn json<T: DeserializeOwned>(self) -> Result<T, Error> {
-        let body = race_cancel(self.cancel.as_ref(), self.inner.bytes())
+        let response = self.ensure_not_html()?;
+        let body = race_cancel(response.cancel.as_ref(), response.inner.bytes())
             .await
             .ok_or(Error::Cancelled)??;
         serde_json::from_slice(&body).map_err(|e| Error::Parse(ParseError(e)))
+    }
+
+    pub async fn json_object<T: DeserializeOwned>(self) -> Result<T, Error> {
+        let response = self.ensure_not_html()?;
+        let status = response.inner.status().as_u16();
+        let path = response.inner.url().path().to_owned();
+        let headers = response.inner.headers().clone();
+        let ct = response_content_type(&headers);
+        if ct.is_some() && !is_json_content_type(ct.as_deref()) {
+            return Err(unexpected_response(
+                status,
+                &path,
+                &headers,
+                ResponseFailureKind::UnexpectedContentType,
+            ));
+        }
+        let body = race_cancel(response.cancel.as_ref(), response.inner.bytes())
+            .await
+            .ok_or(Error::Cancelled)??;
+        if looks_like_html(&body) {
+            let kind = if is_cloudflare_edge(&headers) {
+                ResponseFailureKind::Challenge
+            } else {
+                ResponseFailureKind::UnexpectedContentType
+            };
+            return Err(unexpected_response(status, &path, &headers, kind));
+        }
+        let value: serde_json::Value = serde_json::from_slice(&body).map_err(|_| {
+            unexpected_response(status, &path, &headers, ResponseFailureKind::MalformedJson)
+        })?;
+        if !value.is_object() {
+            return Err(unexpected_response(
+                status,
+                &path,
+                &headers,
+                ResponseFailureKind::MalformedJson,
+            ));
+        }
+        serde_json::from_value(value).map_err(|_| {
+            unexpected_response(status, &path, &headers, ResponseFailureKind::MalformedJson)
+        })
     }
 
     pub async fn text(self) -> Result<String, Error> {
@@ -1526,5 +1786,135 @@ mod tests {
         // Combining with an already-cancelled parent yields a cancelled child immediately.
         let immediate = CancelToken::combine(&a, &b);
         assert!(immediate.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn cloudflare_403_challenge_returns_typed_error_without_leaking_file_id() {
+        let mut server = Server::new_async().await;
+        let mock = server
+            .mock("GET", "/files/thumbnail/v3/987654321")
+            .with_status(403)
+            .with_header("content-type", "text/html; charset=UTF-8")
+            .with_header("cf-ray", "8f1234abcd-BOM")
+            .with_header("cf-mitigated", "challenge")
+            .with_header("retry-after", "45")
+            .with_body("<!DOCTYPE html><html><title>Just a moment...</title></html>")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let api = api(&server, Some(Auth::User("tok".into())));
+        let err = api
+            .get("/files/thumbnail/v3/987654321")
+            .send()
+            .await
+            .unwrap()
+            .error_for_code()
+            .await
+            .unwrap_err();
+
+        let unexpected = err
+            .unexpected_response()
+            .expect("expected UnexpectedResponse");
+        assert_eq!(unexpected.status, 403);
+        assert_eq!(unexpected.kind, ResponseFailureKind::Challenge);
+        assert_eq!(unexpected.path, "/files/thumbnail/v3/:id");
+        assert_eq!(unexpected.content_type.as_deref(), Some("text/html"));
+        assert_eq!(unexpected.cf_ray.as_deref(), Some("8f1234abcd-BOM"));
+        assert_eq!(unexpected.retry_after, Some(Duration::from_secs(45)));
+        assert!(unexpected.is_recoverable());
+        assert!(!err.is_retryable());
+        assert_eq!(err.status_code(), Some(403));
+        let rendered = err.to_string();
+        assert!(!rendered.contains("987654321"));
+        assert!(!rendered.contains("8f1234abcd-BOM"));
+        assert!(!rendered.contains("Just a moment"));
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn html_200_and_malformed_json_shapes_are_classified_cleanly() {
+        let mut server = Server::new_async().await;
+        let html_200 = server
+            .mock("GET", "/files/thumbnail/v3/42")
+            .with_status(200)
+            .with_header("content-type", "text/html; charset=utf-8")
+            .with_header("cf-ray", "9a9b9c-LAX")
+            .with_body("<html><body>Verify you are human</body></html>")
+            .expect(1)
+            .create_async()
+            .await;
+        let array_json = server
+            .mock("GET", "/collections/v2")
+            .with_status(200)
+            .with_header("content-type", "application/json")
+            .with_body("[]")
+            .expect(1)
+            .create_async()
+            .await;
+        let plain_text = server
+            .mock("GET", "/ping")
+            .with_status(200)
+            .with_header("content-type", "text/plain")
+            .with_body("ok")
+            .expect(1)
+            .create_async()
+            .await;
+
+        let api = api(&server, None);
+
+        let err_html = api
+            .get("/files/thumbnail/v3/42")
+            .send()
+            .await
+            .unwrap()
+            .error_for_code()
+            .await
+            .unwrap()
+            .json_object::<serde_json::Value>()
+            .await
+            .unwrap_err();
+        let u = err_html.unexpected_response().unwrap();
+        assert_eq!(u.status, 200);
+        assert_eq!(u.kind, ResponseFailureKind::Challenge);
+        assert_eq!(u.path, "/files/thumbnail/v3/:id");
+        assert_eq!(u.cf_ray.as_deref(), Some("9a9b9c-LAX"));
+        assert!(!err_html.to_string().contains("42"));
+
+        let err_array = api
+            .get("/collections/v2")
+            .send()
+            .await
+            .unwrap()
+            .error_for_code()
+            .await
+            .unwrap()
+            .json_object::<serde_json::Value>()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err_array.unexpected_response().unwrap().kind,
+            ResponseFailureKind::MalformedJson
+        );
+
+        let err_text = api
+            .get("/ping")
+            .send()
+            .await
+            .unwrap()
+            .error_for_code()
+            .await
+            .unwrap()
+            .json_object::<serde_json::Value>()
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err_text.unexpected_response().unwrap().kind,
+            ResponseFailureKind::UnexpectedContentType
+        );
+
+        html_200.assert_async().await;
+        array_json.assert_async().await;
+        plain_text.assert_async().await;
     }
 }

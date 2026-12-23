@@ -171,6 +171,109 @@ fn downloads_publish_only_complete_authenticated_originals() {
 }
 
 #[test]
+fn thumbnail_downloads_use_v3_and_publish_only_authenticated_bytes() {
+    let mut server = mockito::Server::new();
+    let home = TestHome::new();
+    home.seed(&server.url());
+    let output_dir = tempfile::tempdir().unwrap();
+    let path = output_dir.path().join("thumb.jpg");
+    let collection_key = Key::generate();
+    let file_key = Key::generate();
+    server
+        .mock("GET", "/collections/v2")
+        .match_query(mockito::Matcher::Any)
+        .with_body(json!({"collections": [collection(1, "First", &collection_key)]}).to_string())
+        .create();
+    let thumbnail_plain = b"\xff\xd8\xff\xe0thumbnail-payload";
+    let encrypted_thumb = blob::encrypt(thumbnail_plain, &file_key).unwrap();
+    let (mut file, _) = remote_file_with_key(
+        10,
+        &collection_key,
+        &file_key,
+        b"original",
+        &json!({
+            "title": "Original.jpg", "fileType": 0,
+            "creationTime": 1_700_000_000_000_000i64,
+            "hash": "original-hash"
+        }),
+        &json!({}),
+    );
+    file["thumbnail"] = json!({
+        "decryptionHeader": b64::encode(encrypted_thumb.decryption_header.as_bytes())
+    });
+    let (no_thumb_file, _) = remote_file(11, &collection_key, b"no-thumb");
+    page(&mut server, 1, 0, json!([file, no_thumb_file]), false).create();
+
+    // File without a thumbnail header fails cleanly before hitting the network.
+    assert!(
+        failure(&home.run(&[
+            "photos",
+            "file",
+            "download",
+            "11",
+            "--thumbnail",
+            "--output",
+            path.to_str().unwrap(),
+        ]))
+        .contains("file 11 has no thumbnail")
+    );
+    assert!(!path.exists());
+
+    let args = [
+        "photos",
+        "file",
+        "download",
+        "10",
+        "--thumbnail",
+        "--output",
+        path.to_str().unwrap(),
+        "--json",
+    ];
+    let unavailable = server
+        .mock("GET", "/files/thumbnail/v3/10")
+        .with_status(404)
+        .create();
+    assert!(failure(&home.run(&args)).contains("Thumbnail downloads require the v3 API"));
+    assert!(!path.exists());
+    unavailable.assert();
+    unavailable.remove();
+
+    let signed = server
+        .mock("GET", "/files/thumbnail/v3/10")
+        .match_header("x-auth-token", "--8=")
+        .with_header("content-type", "application/json")
+        .with_body(json!({"url": format!("{}/thumb-object", server.url())}).to_string())
+        .expect(2)
+        .create();
+    let mut damaged = encrypted_thumb.encrypted_data.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    let bad_object = server
+        .mock("GET", "/thumb-object")
+        .with_body(damaged)
+        .create();
+    assert!(failure(&home.run(&args)).contains("cannot download thumbnail for file 10:"));
+    assert!(!path.exists());
+    bad_object.assert();
+    bad_object.remove();
+
+    let good_object = server
+        .mock("GET", "/thumb-object")
+        .match_header("x-auth-token", mockito::Matcher::Missing)
+        .match_header("x-client-package", mockito::Matcher::Missing)
+        .with_body(&encrypted_thumb.encrypted_data)
+        .expect(1)
+        .create();
+    let result: Value = serde_json::from_slice(&success(home.run(&args)).stdout).unwrap();
+    assert_eq!(
+        result,
+        json!({"id": "10", "output": path, "bytes": thumbnail_plain.len()})
+    );
+    assert_eq!(fs::read(&path).unwrap(), thumbnail_plain);
+    signed.assert();
+    good_object.assert();
+}
+
+#[test]
 fn replica_resumes_failed_pages_and_only_refreshes_changed_albums() {
     let mut server = mockito::Server::new();
     let home = TestHome::new();

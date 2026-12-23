@@ -28,7 +28,7 @@ pub async fn diff(session: &Session, since: i64) -> Result<CollectionPage> {
                 .await?
                 .error_for_code()
                 .await?
-                .json()
+                .json_object()
                 .await
         })
         .await?;
@@ -87,7 +87,13 @@ async fn files_diff_page(
             } else {
                 request
             };
-            request.send().await?.error_for_code().await?.json().await
+            request
+                .send()
+                .await?
+                .error_for_code()
+                .await?
+                .json_object()
+                .await
         })
         .await?;
     if response.diff.iter().any(|f| {
@@ -238,7 +244,7 @@ pub async fn trash_diff(session: &Session, since: i64) -> Result<TrashPage> {
                 .await?
                 .error_for_code()
                 .await?
-                .json()
+                .json_object()
                 .await
         })
         .await?;

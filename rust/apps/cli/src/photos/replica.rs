@@ -6,7 +6,7 @@ use ente_photos::{
     collections::{self, Collection, RemoteCollection},
     files::{self, File, RemoteFile},
     source::Documents,
-    sync::{self, Metadata},
+    sync::{self, CachedInput, Metadata},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -51,16 +51,19 @@ impl<R> Record<R> {
         remote: R,
         previous: Option<Self>,
         failed_inputs: &mut HashSet<String>,
-        decode: impl FnOnce(&R, Option<&str>) -> Result<Metadata, sync::Error>,
+        decode: impl FnOnce(&R, Option<CachedInput<'_>>) -> Result<Metadata, sync::Error>,
     ) -> Result<Self> {
-        let cached = previous
-            .as_ref()
-            .filter(|record| {
-                record.documents.is_some() || failed_inputs.contains(&record.input_hash)
-            })
-            .map(|record| record.input_hash.as_str());
+        let cached = previous.as_ref().and_then(|record| {
+            if record.documents.is_some() {
+                Some(CachedInput::Readable(&record.input_hash))
+            } else if failed_inputs.contains(&record.input_hash) {
+                Some(CachedInput::Unreadable(&record.input_hash))
+            } else {
+                None
+            }
+        });
         let (key, documents, input_hash, failure) = match decode(&remote, cached)? {
-            Metadata::Cached => {
+            Metadata::Cached(_) => {
                 let mut previous = previous.context("missing cached record")?;
                 previous.remote = remote;
                 return Ok(previous);
@@ -163,7 +166,7 @@ impl<'a> Replica<'a> {
             let previous = self.album_record(id)?;
             let record =
                 Record::receive(remote, previous, &mut self.failed_inputs, |r, cached| {
-                    sync::collection(session, r, cached)
+                    sync::collection(session, r, cached).map(|synced| synced.metadata)
                 })?;
             changes.push((id, Some(record)));
         }
@@ -212,7 +215,7 @@ impl<'a> Replica<'a> {
             previous.remote.clone(),
             Some(previous),
             &mut self.failed_inputs,
-            |r, cached| sync::collection(session, r, cached),
+            |r, cached| sync::collection(session, r, cached).map(|synced| synced.metadata),
         )?;
         self.db.write(|tx| save_album(tx, record, self.user_id))?;
         Ok(())
@@ -250,7 +253,7 @@ impl<'a> Replica<'a> {
                     let previous = self.file_record(album.id, id)?;
                     let record =
                         Record::receive(remote, previous, &mut self.failed_inputs, |r, cached| {
-                            sync::file(&album.key, r, cached)
+                            sync::file(&album.key, r, cached).map(|synced| synced.metadata)
                         })?;
                     changes.push((id, Some(record)));
                 }
@@ -288,7 +291,7 @@ impl<'a> Replica<'a> {
                     previous.remote.clone(),
                     Some(previous),
                     &mut self.failed_inputs,
-                    |r, cached| sync::file(&album.key, r, cached),
+                    |r, cached| sync::file(&album.key, r, cached).map(|synced| synced.metadata),
                 )?;
                 self.db
                     .write(|tx| save_file(tx, album.id, record, self.user_id))?;

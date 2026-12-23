@@ -36,6 +36,7 @@ pub struct File {
     pub visibility: Option<Visibility>,
     pub key: Key,
     pub header: Header,
+    pub thumbnail_header: Option<Header>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +72,12 @@ pub enum Error {
         "HTTP 404 at /files/download/v3/{0}\nFile downloads require the v3 API. Update your Ente server or check its proxy configuration."
     )]
     DownloadApiUnavailable(i64),
+    #[error(
+        "HTTP 404 at /files/thumbnail/v3/:id\nThumbnail downloads require the v3 API. Update your Ente server or check its proxy configuration."
+    )]
+    ThumbnailApiUnavailable,
+    #[error("Thumbnail not found")]
+    ThumbnailNotFound,
     #[error(transparent)]
     Crypto(#[from] crypto::Error),
     #[error(transparent)]
@@ -117,17 +124,19 @@ pub async fn download<W: std::io::Write>(
                         .get(&format!("/files/download/v3/{id}"))
                         .send()
                         .await?;
-                    if response.status() == 404 {
+                    if response.status() == 404 && !response.is_proxy_challenge() {
                         return Err(Error::DownloadApiUnavailable(id));
                     }
-                    let signed: DownloadUrl = response.error_for_code().await?.json().await?;
+                    let signed: DownloadUrl =
+                        response.error_for_code().await?.json_object().await?;
                     let response = session
                         .api
                         .http()
                         .get(&signed.url)
                         .send()
                         .await?
-                        .error_for_status()?;
+                        .error_for_status()?
+                        .ensure_not_html()?;
                     let mut body = std::pin::pin!(response.bytes_stream());
                     let mut decryptor = DecryptingWriter::new(header, key, output);
                     while let Some(chunk) = body.next().await {
@@ -142,7 +151,56 @@ pub async fn download<W: std::io::Write>(
         .await
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+pub async fn download_thumbnail(
+    session: &Session,
+    id: i64,
+    key: &Key,
+    header: &Header,
+) -> Result<Vec<u8>, Error> {
+    session
+        .api
+        .retry_if(
+            http::RetryProfile::Interactive,
+            || async {
+                let response = session
+                    .api
+                    .get(&format!("/files/thumbnail/v3/{id}"))
+                    .send()
+                    .await?;
+                if response.status() == 404 && !response.is_proxy_challenge() {
+                    return Err(Error::ThumbnailApiUnavailable);
+                }
+                let signed: DownloadUrl = response
+                    .error_for_code()
+                    .await
+                    .map_err(|error| match error {
+                        http::Error::Api {
+                            status: 400,
+                            ref code,
+                            ..
+                        } if code == "NOT_FOUND" => Error::ThumbnailNotFound,
+                        other => Error::Http(other),
+                    })?
+                    .json_object()
+                    .await?;
+                let encrypted = session
+                    .api
+                    .http()
+                    .get(&signed.url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .ensure_not_html()?
+                    .bytes()
+                    .await?;
+                Ok(blob::decrypt(&encrypted, header, key)?)
+            },
+            |error| matches!(error, Error::Http(error) if error.is_retryable()),
+            || Error::Http(http::Error::Cancelled),
+        )
+        .await
+}
+
 #[derive(Deserialize)]
 struct DownloadUrl {
     url: String,
@@ -296,6 +354,11 @@ pub fn interpret(
         },
         key: Key::from_bytes(*key.as_bytes()),
         header: Header::try_from_slice(&b64::decode(&remote.file.decryption_header)?)?,
+        thumbnail_header: remote
+            .thumbnail_decryption_header()
+            .filter(|header| !header.is_empty())
+            .map(|header| Ok::<_, Error>(Header::try_from_slice(&b64::decode(header)?)?))
+            .transpose()?,
     })
 }
 
