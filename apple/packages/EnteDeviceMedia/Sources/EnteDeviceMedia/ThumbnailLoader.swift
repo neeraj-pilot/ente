@@ -182,17 +182,39 @@ public final class ThumbnailAndViewerLoader: @unchecked Sendable {
         includeHiddenAssets: Bool = false,
         includeCloudSharedAssets: Bool = false
     ) -> UIImage? {
+        cachedThumbnail(
+            localIdentifier: asset.localIdentifier,
+            revisionStamp: asset.revisionStamp,
+            targetPixelSize: targetPixelSize,
+            contentMode: contentMode,
+            isHidden: asset.isHidden,
+            isCloudShared: asset.sourceType == .cloudShared,
+            includeHiddenAssets: includeHiddenAssets,
+            includeCloudSharedAssets: includeCloudSharedAssets
+        )
+    }
+
+    public func cachedThumbnail(
+        localIdentifier: String,
+        revisionStamp: String,
+        targetPixelSize: CGSize,
+        contentMode: ThumbnailContentMode = .aspectFill,
+        isHidden: Bool = false,
+        isCloudShared: Bool = false,
+        includeHiddenAssets: Bool = false,
+        includeCloudSharedAssets: Bool = false
+    ) -> UIImage? {
         guard Self.isValidTargetSize(targetPixelSize) else { return nil }
-        guard !asset.isHidden || includeHiddenAssets else { return nil }
-        guard asset.sourceType != .cloudShared || includeCloudSharedAssets else { return nil }
+        guard !isHidden || includeHiddenAssets else { return nil }
+        guard !isCloudShared || includeCloudSharedAssets else { return nil }
         let state = permissions.currentState()
         guard state.permissions.canRead else { return nil }
         let key = cacheKey(
-            localIdentifier: asset.localIdentifier,
-            revisionStamp: asset.revisionStamp,
+            localIdentifier: localIdentifier,
+            revisionStamp: revisionStamp,
             visibilityRevision: state.visibilityRevision,
-            isHidden: asset.isHidden,
-            isCloudShared: asset.sourceType == .cloudShared,
+            isHidden: isHidden,
+            isCloudShared: isCloudShared,
             size: targetPixelSize,
             mode: contentMode
         )
@@ -216,7 +238,11 @@ public final class ThumbnailAndViewerLoader: @unchecked Sendable {
         }
         return try await loadThumbnailInternal(
             localIdentifier: asset.localIdentifier,
-            knownSnapshot: asset,
+            knownCacheHint: ThumbnailCacheHint(
+                revisionStamp: asset.revisionStamp,
+                isHidden: asset.isHidden,
+                isCloudShared: asset.sourceType == .cloudShared
+            ),
             targetPixelSize: targetPixelSize,
             contentMode: contentMode,
             networkPolicy: networkPolicy,
@@ -228,16 +254,29 @@ public final class ThumbnailAndViewerLoader: @unchecked Sendable {
 
     public func loadThumbnail(
         localIdentifier: String,
+        revisionStamp: String? = nil,
         targetPixelSize: CGSize,
         contentMode: ThumbnailContentMode = .aspectFill,
         networkPolicy: MediaNetworkPolicy = .localOnly,
         workload: MediaWorkload = .interactive,
+        isHidden: Bool = false,
+        isCloudShared: Bool = false,
         includeHiddenAssets: Bool = false,
         includeCloudSharedAssets: Bool = false
     ) async throws -> ThumbnailResult {
-        try await loadThumbnailInternal(
+        guard !isHidden || includeHiddenAssets else {
+            throw DeviceMediaError.notVisible(localIdentifier: localIdentifier)
+        }
+        guard !isCloudShared || includeCloudSharedAssets else {
+            throw DeviceMediaError.notVisible(localIdentifier: localIdentifier)
+        }
+        let hint = revisionStamp.map {
+            ThumbnailCacheHint(
+                revisionStamp: $0, isHidden: isHidden, isCloudShared: isCloudShared)
+        }
+        return try await loadThumbnailInternal(
             localIdentifier: localIdentifier,
-            knownSnapshot: nil,
+            knownCacheHint: hint,
             targetPixelSize: targetPixelSize,
             contentMode: contentMode,
             networkPolicy: networkPolicy,
@@ -247,9 +286,15 @@ public final class ThumbnailAndViewerLoader: @unchecked Sendable {
         )
     }
 
+    private struct ThumbnailCacheHint: Sendable {
+        let revisionStamp: String
+        let isHidden: Bool
+        let isCloudShared: Bool
+    }
+
     private func loadThumbnailInternal(
         localIdentifier: String,
-        knownSnapshot: DeviceAsset?,
+        knownCacheHint: ThumbnailCacheHint?,
         targetPixelSize: CGSize,
         contentMode: ThumbnailContentMode,
         networkPolicy: MediaNetworkPolicy,
@@ -265,14 +310,14 @@ public final class ThumbnailAndViewerLoader: @unchecked Sendable {
             throw DeviceMediaError.permissionDenied(readAccess: startState.permissions.readAccess)
         }
 
-        // Grid cache hits trust the caller's snapshot.
-        if workload == .interactive, let knownSnapshot {
+        // Grid cache hits trust the caller's snapshot / revisionStamp hint.
+        if workload == .interactive, let knownCacheHint {
             let key = cacheKey(
                 localIdentifier: localIdentifier,
-                revisionStamp: knownSnapshot.revisionStamp,
+                revisionStamp: knownCacheHint.revisionStamp,
                 visibilityRevision: startState.visibilityRevision,
-                isHidden: knownSnapshot.isHidden,
-                isCloudShared: knownSnapshot.sourceType == .cloudShared,
+                isHidden: knownCacheHint.isHidden,
+                isCloudShared: knownCacheHint.isCloudShared,
                 size: targetPixelSize,
                 mode: contentMode
             )
@@ -305,12 +350,11 @@ public final class ThumbnailAndViewerLoader: @unchecked Sendable {
                     else {
                         throw DeviceMediaError.notVisible(localIdentifier: localIdentifier)
                     }
-                    let snapshot = DeviceAsset(asset: phAsset)
                     return (
                         SendablePHAsset(phAsset),
-                        snapshot.revisionStamp,
-                        snapshot.isHidden,
-                        snapshot.sourceType == .cloudShared
+                        DeviceAsset.revisionStamp(for: phAsset),
+                        phAsset.isHidden,
+                        phAsset.sourceType.contains(.typeCloudShared)
                     )
                 }
 
