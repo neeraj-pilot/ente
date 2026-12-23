@@ -52,6 +52,45 @@ impl MediaType {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackStyle {
+    #[default]
+    Unknown,
+    Image,
+    ImageAnimated,
+    LivePhoto,
+    Video,
+    VideoLooping,
+    Unsupported,
+}
+
+impl PlaybackStyle {
+    pub(crate) fn to_i64(self) -> i64 {
+        match self {
+            Self::Unknown => 0,
+            Self::Image => 1,
+            Self::ImageAnimated => 2,
+            Self::LivePhoto => 3,
+            Self::Video => 4,
+            Self::VideoLooping => 5,
+            Self::Unsupported => 6,
+        }
+    }
+
+    pub(crate) fn from_i64(value: i64) -> Self {
+        match value {
+            1 => Self::Image,
+            2 => Self::ImageAnimated,
+            3 => Self::LivePhoto,
+            4 => Self::Video,
+            5 => Self::VideoLooping,
+            6 => Self::Unsupported,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetAvailability {
@@ -214,9 +253,12 @@ pub struct ScannedAsset {
     pub android_identity: Option<AndroidIdentity>,
     pub media_type: MediaType,
     pub subtypes_mask: i64,
+    pub playback_style: PlaybackStyle,
     pub source_type: i64,
     pub is_icloud_shared: bool,
     pub is_hidden: bool,
+    pub is_favorite: bool,
+    pub is_drm: bool,
     /// Authoritative OS/EXIF capture timestamp in UTC microseconds.
     /// `None` when absent or uncertain; excluded from unattended cutoff backup.
     pub capture_time_us: Option<i64>,
@@ -230,8 +272,12 @@ pub struct ScannedAsset {
     pub pixel_h: Option<i32>,
     pub orientation: Option<i32>,
     pub duration_ms: Option<i64>,
+    pub capture_fps_milli: Option<i32>,
     pub relative_path: Option<String>,
     pub mime_type: Option<String>,
+    pub document_id: Option<String>,
+    pub original_document_id: Option<String>,
+    pub instance_id: Option<String>,
     pub revision_stamp: Option<String>,
     pub generation_modified: Option<i64>,
     pub burst_id: Option<String>,
@@ -337,6 +383,10 @@ pub struct VisibleAsset {
     pub ios_local_id: Option<String>,
     pub android_identity: Option<AndroidIdentity>,
     pub media_type: MediaType,
+    pub subtypes_mask: i64,
+    pub playback_style: PlaybackStyle,
+    pub is_favorite: bool,
+    pub is_drm: bool,
     pub capture_time_us: Option<i64>,
     pub capture_time_source: CaptureTimeSource,
     pub display_time_us: i64,
@@ -344,9 +394,15 @@ pub struct VisibleAsset {
     pub pixel_w: Option<i32>,
     pub pixel_h: Option<i32>,
     pub duration_ms: Option<i64>,
+    pub capture_fps_milli: Option<i32>,
     pub display_name: Option<String>,
     pub relative_path: Option<String>,
+    pub mime_type: Option<String>,
     pub revision_stamp: Option<String>,
+    pub burst_id: Option<String>,
+    pub represents_burst: bool,
+    pub has_adjustments: bool,
+    pub original_document_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -378,6 +434,10 @@ pub struct ChangedSource {
     pub ios_local_id: Option<String>,
     pub android_identity: Option<AndroidIdentity>,
     pub media_type: MediaType,
+    pub subtypes_mask: i64,
+    pub playback_style: PlaybackStyle,
+    pub is_favorite: bool,
+    pub is_drm: bool,
     pub capture_time_us: Option<i64>,
     pub capture_time_source: CaptureTimeSource,
     pub display_time_us: i64,
@@ -385,6 +445,13 @@ pub struct ChangedSource {
     pub availability: AssetAvailability,
     pub observation_gen: i64,
     pub has_adjustments: bool,
+    pub burst_id: Option<String>,
+    pub represents_burst: bool,
+    pub mime_type: Option<String>,
+    pub capture_fps_milli: Option<i32>,
+    pub document_id: Option<String>,
+    pub original_document_id: Option<String>,
+    pub instance_id: Option<String>,
     pub revision_stamp: Option<String>,
     pub cloud_id: Option<String>,
     pub adjustment_hash: Option<String>,

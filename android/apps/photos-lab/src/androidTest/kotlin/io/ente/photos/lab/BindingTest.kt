@@ -7,6 +7,7 @@ import io.ente.photos.lab.bindings.LocalCaptureTimeSource
 import io.ente.photos.lab.bindings.LocalDisplayTimeSource
 import io.ente.photos.lab.bindings.LocalMediaType
 import io.ente.photos.lab.bindings.LocalPlatformKind
+import io.ente.photos.lab.bindings.LocalPlaybackStyle
 import io.ente.photos.lab.bindings.LocalScanCompletionOutcome
 import io.ente.photos.lab.bindings.LocalScanKind
 import io.ente.photos.lab.bindings.LocalScannedAsset
@@ -35,7 +36,7 @@ class BindingTest {
                 RustLocalGalleryStore.openOrReset(File(tempDir, "local_gallery.db").absolutePath)
             val id = store.identity()
             assertTrue(id.storeId.isNotEmpty())
-            assertEquals(2L, id.schemaVersion)
+            assertEquals(3L, id.schemaVersion)
 
             val ticket =
                 store.beginScan(
@@ -92,9 +93,12 @@ class BindingTest {
             androidIdentity = LocalAndroidIdentity("external_primary", mediaStoreId, genAdded),
             mediaType = LocalMediaType.IMAGE,
             subtypesMask = 0L,
+            playbackStyle = LocalPlaybackStyle.UNKNOWN,
             sourceType = 0L,
             isIcloudShared = false,
             isHidden = false,
+            isFavorite = false,
+            isDrm = false,
             captureTimeUs = captureUs,
             captureTimeSource = LocalCaptureTimeSource.OS_CAPTURE,
             displayTimeUs = captureUs,
@@ -105,8 +109,12 @@ class BindingTest {
             pixelH = 3000,
             orientation = 0,
             durationMs = null,
+            captureFpsMilli = null,
             relativePath = "DCIM/Camera/",
             mimeType = "image/jpeg",
+            documentId = null,
+            originalDocumentId = null,
+            instanceId = null,
             revisionStamp = null,
             generationModified = genAdded,
             burstId = null,

@@ -48,6 +48,19 @@ extension DeviceAssetSourceType {
     }
 }
 
+extension PlaybackStyle {
+    var localPlaybackStyle: LocalPlaybackStyle {
+        switch self {
+        case .image: return .image
+        case .imageAnimated: return .imageAnimated
+        case .livePhoto: return .livePhoto
+        case .video: return .video
+        case .videoLooping: return .videoLooping
+        case .unsupported: return .unsupported
+        }
+    }
+}
+
 extension DeviceAsset {
     func toLocalScannedAsset(firstSeenFallbackUs: Int64) -> LocalScannedAsset {
         let captureUs = dateToEpochMicros(creationDate)
@@ -80,9 +93,12 @@ extension DeviceAsset {
             androidIdentity: nil,
             mediaType: mediaType.localMediaType,
             subtypesMask: Int64(subtypes.rawValue),
+            playbackStyle: playbackStyle?.localPlaybackStyle ?? .unknown,
             sourceType: sourceType.localSourceTypeCode,
             isIcloudShared: sourceType == .cloudShared,
             isHidden: isHidden,
+            isFavorite: isFavorite,
+            isDrm: false,
             captureTimeUs: captureUs,
             captureTimeSource: captureSource,
             displayTimeUs: displayUs,
@@ -93,8 +109,12 @@ extension DeviceAsset {
             pixelH: pixelHeight > 0 ? Int32(pixelHeight) : nil,
             orientation: nil,
             durationMs: durationMs,
+            captureFpsMilli: nil,
             relativePath: nil,
             mimeType: nil,
+            documentId: nil,
+            originalDocumentId: nil,
+            instanceId: nil,
             revisionStamp: revisionStamp,
             generationModified: nil,
             burstId: burstIdentifier,

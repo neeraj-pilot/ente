@@ -3,8 +3,8 @@ use std::fs;
 use ente_photos_store_unstable::{
     AndroidIdentity, AndroidLiveIdentity, AssetAvailability, CaptureTimeSource, DisplayTimeSource,
     Error, IosAlbumEvent, IosIncrementalBatch, LazyMetadataUpdate, LocalGalleryStore, MediaType,
-    PlatformKind, SCHEMA_VERSION, ScanCompletionOutcome, ScanKind, ScannedAlbum, ScannedAsset,
-    UnseenPolicy,
+    PlatformKind, PlaybackStyle, SCHEMA_VERSION, ScanCompletionOutcome, ScanKind, ScannedAlbum,
+    ScannedAsset, UnseenPolicy,
 };
 use tempfile::tempdir;
 
@@ -17,9 +17,12 @@ fn ios_asset(id: &str, capture_us: i64, rev: &str) -> ScannedAsset {
         android_identity: None,
         media_type: MediaType::Image,
         subtypes_mask: 0,
+        playback_style: PlaybackStyle::Image,
         source_type: 1,
         is_icloud_shared: false,
         is_hidden: false,
+        is_favorite: false,
+        is_drm: false,
         capture_time_us: Some(capture_us),
         capture_time_source: CaptureTimeSource::OsCapture,
         display_time_us: capture_us,
@@ -30,8 +33,12 @@ fn ios_asset(id: &str, capture_us: i64, rev: &str) -> ScannedAsset {
         pixel_h: Some(3024),
         orientation: None,
         duration_ms: None,
+        capture_fps_milli: None,
         relative_path: None,
         mime_type: None,
+        document_id: None,
+        original_document_id: None,
+        instance_id: None,
         revision_stamp: Some(rev.to_owned()),
         generation_modified: None,
         burst_id: None,
@@ -67,9 +74,12 @@ fn android_asset(
         android_identity: Some(identity),
         media_type: MediaType::Image,
         subtypes_mask: 0,
+        playback_style: PlaybackStyle::Unknown,
         source_type: 0,
         is_icloud_shared: false,
         is_hidden: false,
+        is_favorite: false,
+        is_drm: false,
         capture_time_us: date_taken_us,
         capture_time_source: cap_src,
         display_time_us: disp_us,
@@ -80,8 +90,12 @@ fn android_asset(
         pixel_h: Some(3000),
         orientation: Some(0),
         duration_ms: None,
+        capture_fps_milli: None,
         relative_path: Some(rel_path.to_owned()),
         mime_type: Some("image/jpeg".to_owned()),
+        document_id: None,
+        original_document_id: None,
+        instance_id: None,
         revision_stamp: None,
         generation_modified: Some(gen_mod),
         burst_id: None,
@@ -820,5 +834,185 @@ fn noop_incremental_upsert_suppresses_change_seq_and_adjustment_hash_lifecycle()
     let after_rev = store.changes_since(&store_id, seq1, 50)?;
     assert!(!after_rev.sources[0].has_adjustments);
     assert_eq!(after_rev.sources[0].adjustment_hash, None);
+    Ok(())
+}
+
+#[test]
+fn captures_ios_playback_bursts_favorites_and_android_raw_jpeg_lineage() -> TestResult {
+    let dir = tempdir()?;
+    let store = LocalGalleryStore::open(dir.path().join("local_gallery.db"))?;
+    let store_id = store.identity().store_id;
+
+    // 1. iOS animated + burst + favorite metadata round-trip and favorite toggle change_seq.
+    let mut burst_cover = ios_asset("IOS-BURST-1", 1_700_000_000_000_000, "r1");
+    burst_cover.media_type = MediaType::LivePhoto;
+    burst_cover.subtypes_mask = (1 << 3) | (1 << 4);
+    burst_cover.playback_style = PlaybackStyle::VideoLooping;
+    burst_cover.is_favorite = false;
+    burst_cover.burst_id = Some("BURST-UUID-1".to_owned());
+    burst_cover.represents_burst = true;
+
+    let mut burst_member = ios_asset("IOS-BURST-2", 1_700_000_000_100_000, "r1");
+    burst_member.playback_style = PlaybackStyle::ImageAnimated;
+    burst_member.burst_id = Some("BURST-UUID-1".to_owned());
+    burst_member.represents_burst = false;
+
+    let t1 = store.begin_scan("ios:main", "ios-1", ScanKind::Full, None, 1000)?;
+    store.apply_asset_batch(&t1, &[burst_cover.clone(), burst_member])?;
+    store.complete_scan(
+        &t1,
+        &ScanCompletionOutcome::FullCompleted {
+            checkpoint_blob: b"ios-cp-1".to_vec(),
+            unseen_policy: UnseenPolicy::MarkDeletedOrHidden,
+            media_store_version: None,
+            android_albums: vec![],
+            completed_at_us: 1100,
+        },
+    )?;
+
+    let ios_page = store.query_visible_page(Some("ios:main"), None, 10)?;
+    assert_eq!(ios_page.items.len(), 2);
+    let cover_row = ios_page
+        .items
+        .iter()
+        .find(|i| i.ios_local_id.as_deref() == Some("IOS-BURST-1"))
+        .ok_or("missing burst cover")?;
+    assert_eq!(cover_row.subtypes_mask, (1 << 3) | (1 << 4));
+    assert_eq!(cover_row.playback_style, PlaybackStyle::VideoLooping);
+    assert_eq!(cover_row.burst_id.as_deref(), Some("BURST-UUID-1"));
+    assert!(cover_row.represents_burst);
+    assert!(!cover_row.is_favorite);
+
+    let seq_before_fav = store.changes_since(&store_id, 0, 50)?.max_change_seq;
+    burst_cover.is_favorite = true;
+    let t2 = store.begin_scan("ios:main", "ios-2", ScanKind::Incremental, None, 1200)?;
+    store.apply_asset_batch(&t2, &[burst_cover])?;
+    store.complete_scan(
+        &t2,
+        &ScanCompletionOutcome::IncrementalApplied {
+            checkpoint_blob: b"ios-cp-2".to_vec(),
+            media_store_version: None,
+            completed_at_us: 1250,
+        },
+    )?;
+    let fav_delta = store.changes_since(&store_id, seq_before_fav, 50)?;
+    assert_eq!(fav_delta.sources.len(), 1);
+    assert!(fav_delta.sources[0].is_favorite);
+    assert_eq!(fav_delta.sources[0].observation_gen, 1);
+
+    // 2. Android Pixel RAW+JPEG pair sharing original_document_id + slo-mo capture_fps_milli + instance_id edit.
+    let mut raw_cover = android_asset(
+        AndroidIdentity {
+            volume_name: "external_primary".to_owned(),
+            media_store_id: 501,
+            generation_added: 10,
+        },
+        "DCIM/Camera/",
+        "PXL_20261223_120000000.RAW-01.COVER.jpg",
+        4_100_000,
+        Some(1_700_100_000_000_000),
+        1_700_100_000_000_000,
+    );
+    raw_cover.is_favorite = true;
+    raw_cover.document_id = Some("xmp.did:cover-1".to_owned());
+    raw_cover.original_document_id = Some("xmp.did:raw-pair-1".to_owned());
+    raw_cover.instance_id = Some("xmp.iid:v1".to_owned());
+
+    let mut raw_dng = android_asset(
+        AndroidIdentity {
+            volume_name: "external_primary".to_owned(),
+            media_store_id: 502,
+            generation_added: 10,
+        },
+        "DCIM/Camera/",
+        "PXL_20261223_120000000.RAW-02.ORIGINAL.dng",
+        24_500_000,
+        Some(1_700_100_000_000_000),
+        1_700_100_000_000_000,
+    );
+    raw_dng.mime_type = Some("image/x-adobe-dng".to_owned());
+    raw_dng.document_id = Some("xmp.did:dng-1".to_owned());
+    raw_dng.original_document_id = Some("xmp.did:raw-pair-1".to_owned());
+    raw_dng.instance_id = Some("xmp.iid:dng-v1".to_owned());
+
+    let mut slomo = android_asset(
+        AndroidIdentity {
+            volume_name: "external_primary".to_owned(),
+            media_store_id: 503,
+            generation_added: 11,
+        },
+        "DCIM/Camera/",
+        "PXL_20261223_120500000.mp4",
+        55_000_000,
+        Some(1_700_200_000_000_000),
+        1_700_200_000_000_000,
+    );
+    slomo.media_type = MediaType::Video;
+    slomo.mime_type = Some("video/mp4".to_owned());
+    slomo.duration_ms = Some(12_500);
+    slomo.capture_fps_milli = Some(240_000);
+    slomo.is_drm = true;
+
+    let ta1 = store.begin_scan(
+        "external_primary",
+        "and-raw-1",
+        ScanKind::Full,
+        Some("ms-1"),
+        2000,
+    )?;
+    store.apply_asset_batch(&ta1, &[raw_cover.clone(), raw_dng, slomo])?;
+    store.complete_scan(
+        &ta1,
+        &ScanCompletionOutcome::FullCompleted {
+            checkpoint_blob: b"and-cp-raw-1".to_vec(),
+            unseen_policy: UnseenPolicy::MarkDeletedOrHidden,
+            media_store_version: Some("ms-1".to_owned()),
+            android_albums: vec![],
+            completed_at_us: 2100,
+        },
+    )?;
+
+    let and_page = store.query_visible_page(Some("external_primary"), None, 10)?;
+    assert_eq!(and_page.items.len(), 3);
+    let paired_count = and_page
+        .items
+        .iter()
+        .filter(|i| i.original_document_id.as_deref() == Some("xmp.did:raw-pair-1"))
+        .count();
+    assert_eq!(paired_count, 2);
+    let slomo_row = and_page
+        .items
+        .iter()
+        .find(|i| i.media_type == MediaType::Video)
+        .ok_or("missing slomo")?;
+    assert_eq!(slomo_row.capture_fps_milli, Some(240_000));
+    assert!(slomo_row.is_drm);
+
+    // Editing raw_cover changes instance_id -> bumps observation_gen.
+    let seq_before_edit = store.changes_since(&store_id, 0, 50)?.max_change_seq;
+    raw_cover.instance_id = Some("xmp.iid:v2".to_owned());
+    let ta2 = store.begin_scan(
+        "external_primary",
+        "and-raw-2",
+        ScanKind::Incremental,
+        Some("ms-1"),
+        2200,
+    )?;
+    store.apply_asset_batch(&ta2, &[raw_cover])?;
+    store.complete_scan(
+        &ta2,
+        &ScanCompletionOutcome::IncrementalApplied {
+            checkpoint_blob: b"and-cp-raw-2".to_vec(),
+            media_store_version: Some("ms-1".to_owned()),
+            completed_at_us: 2250,
+        },
+    )?;
+    let edit_delta = store.changes_since(&store_id, seq_before_edit, 50)?;
+    assert_eq!(edit_delta.sources.len(), 1);
+    assert_eq!(edit_delta.sources[0].observation_gen, 2);
+    assert_eq!(
+        edit_delta.sources[0].instance_id.as_deref(),
+        Some("xmp.iid:v2")
+    );
     Ok(())
 }

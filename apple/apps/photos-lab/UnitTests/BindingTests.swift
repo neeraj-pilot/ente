@@ -20,7 +20,7 @@ final class BindingTests: XCTestCase {
         let localStore = try LocalGalleryRoots.openLocalGalleryStore(baseURL: tempDir)
         let identity = localStore.identity()
         XCTAssertFalse(identity.storeId.isEmpty)
-        XCTAssertEqual(identity.schemaVersion, 2)
+        XCTAssertEqual(identity.schemaVersion, 3)
 
         let ticket = try localStore.beginScan(
             scopeKey: "ios:main",
@@ -94,9 +94,12 @@ final class BindingTests: XCTestCase {
             androidIdentity: nil,
             mediaType: .image,
             subtypesMask: 0,
+            playbackStyle: .image,
             sourceType: 1,
             isIcloudShared: false,
             isHidden: false,
+            isFavorite: false,
+            isDrm: false,
             captureTimeUs: captureUs,
             captureTimeSource: .osCapture,
             displayTimeUs: captureUs,
@@ -107,8 +110,12 @@ final class BindingTests: XCTestCase {
             pixelH: 3024,
             orientation: nil,
             durationMs: nil,
+            captureFpsMilli: nil,
             relativePath: nil,
             mimeType: nil,
+            documentId: nil,
+            originalDocumentId: nil,
+            instanceId: nil,
             revisionStamp: "r1",
             generationModified: nil,
             burstId: nil,

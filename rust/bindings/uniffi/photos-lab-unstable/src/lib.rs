@@ -121,6 +121,45 @@ impl From<store::MediaType> for LocalMediaType {
 }
 
 #[derive(Clone, Copy, uniffi::Enum)]
+pub enum LocalPlaybackStyle {
+    Unknown,
+    Image,
+    ImageAnimated,
+    LivePhoto,
+    Video,
+    VideoLooping,
+    Unsupported,
+}
+
+impl From<LocalPlaybackStyle> for store::PlaybackStyle {
+    fn from(v: LocalPlaybackStyle) -> Self {
+        match v {
+            LocalPlaybackStyle::Unknown => Self::Unknown,
+            LocalPlaybackStyle::Image => Self::Image,
+            LocalPlaybackStyle::ImageAnimated => Self::ImageAnimated,
+            LocalPlaybackStyle::LivePhoto => Self::LivePhoto,
+            LocalPlaybackStyle::Video => Self::Video,
+            LocalPlaybackStyle::VideoLooping => Self::VideoLooping,
+            LocalPlaybackStyle::Unsupported => Self::Unsupported,
+        }
+    }
+}
+
+impl From<store::PlaybackStyle> for LocalPlaybackStyle {
+    fn from(v: store::PlaybackStyle) -> Self {
+        match v {
+            store::PlaybackStyle::Unknown => Self::Unknown,
+            store::PlaybackStyle::Image => Self::Image,
+            store::PlaybackStyle::ImageAnimated => Self::ImageAnimated,
+            store::PlaybackStyle::LivePhoto => Self::LivePhoto,
+            store::PlaybackStyle::Video => Self::Video,
+            store::PlaybackStyle::VideoLooping => Self::VideoLooping,
+            store::PlaybackStyle::Unsupported => Self::Unsupported,
+        }
+    }
+}
+
+#[derive(Clone, Copy, uniffi::Enum)]
 pub enum LocalAssetAvailability {
     Available,
     LimitedUnseen,
@@ -357,9 +396,12 @@ pub struct LocalScannedAsset {
     pub android_identity: Option<LocalAndroidIdentity>,
     pub media_type: LocalMediaType,
     pub subtypes_mask: i64,
+    pub playback_style: LocalPlaybackStyle,
     pub source_type: i64,
     pub is_icloud_shared: bool,
     pub is_hidden: bool,
+    pub is_favorite: bool,
+    pub is_drm: bool,
     pub capture_time_us: Option<i64>,
     pub capture_time_source: LocalCaptureTimeSource,
     pub display_time_us: i64,
@@ -370,8 +412,12 @@ pub struct LocalScannedAsset {
     pub pixel_h: Option<i32>,
     pub orientation: Option<i32>,
     pub duration_ms: Option<i64>,
+    pub capture_fps_milli: Option<i32>,
     pub relative_path: Option<String>,
     pub mime_type: Option<String>,
+    pub document_id: Option<String>,
+    pub original_document_id: Option<String>,
+    pub instance_id: Option<String>,
     pub revision_stamp: Option<String>,
     pub generation_modified: Option<i64>,
     pub burst_id: Option<String>,
@@ -391,9 +437,12 @@ impl From<LocalScannedAsset> for store::ScannedAsset {
             android_identity: v.android_identity.map(Into::into),
             media_type: v.media_type.into(),
             subtypes_mask: v.subtypes_mask,
+            playback_style: v.playback_style.into(),
             source_type: v.source_type,
             is_icloud_shared: v.is_icloud_shared,
             is_hidden: v.is_hidden,
+            is_favorite: v.is_favorite,
+            is_drm: v.is_drm,
             capture_time_us: v.capture_time_us,
             capture_time_source: v.capture_time_source.into(),
             display_time_us: v.display_time_us,
@@ -404,8 +453,12 @@ impl From<LocalScannedAsset> for store::ScannedAsset {
             pixel_h: v.pixel_h,
             orientation: v.orientation,
             duration_ms: v.duration_ms,
+            capture_fps_milli: v.capture_fps_milli,
             relative_path: v.relative_path,
             mime_type: v.mime_type,
+            document_id: v.document_id,
+            original_document_id: v.original_document_id,
+            instance_id: v.instance_id,
             revision_stamp: v.revision_stamp,
             generation_modified: v.generation_modified,
             burst_id: v.burst_id,
@@ -600,6 +653,10 @@ pub struct LocalVisibleAsset {
     pub ios_local_id: Option<String>,
     pub android_identity: Option<LocalAndroidIdentity>,
     pub media_type: LocalMediaType,
+    pub subtypes_mask: i64,
+    pub playback_style: LocalPlaybackStyle,
+    pub is_favorite: bool,
+    pub is_drm: bool,
     pub capture_time_us: Option<i64>,
     pub capture_time_source: LocalCaptureTimeSource,
     pub display_time_us: i64,
@@ -607,9 +664,15 @@ pub struct LocalVisibleAsset {
     pub pixel_w: Option<i32>,
     pub pixel_h: Option<i32>,
     pub duration_ms: Option<i64>,
+    pub capture_fps_milli: Option<i32>,
     pub display_name: Option<String>,
     pub relative_path: Option<String>,
+    pub mime_type: Option<String>,
     pub revision_stamp: Option<String>,
+    pub burst_id: Option<String>,
+    pub represents_burst: bool,
+    pub has_adjustments: bool,
+    pub original_document_id: Option<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -807,6 +870,10 @@ impl RustLocalGalleryStore {
                     ios_local_id: i.ios_local_id,
                     android_identity: i.android_identity.map(Into::into),
                     media_type: i.media_type.into(),
+                    subtypes_mask: i.subtypes_mask,
+                    playback_style: i.playback_style.into(),
+                    is_favorite: i.is_favorite,
+                    is_drm: i.is_drm,
                     capture_time_us: i.capture_time_us,
                     capture_time_source: i.capture_time_source.into(),
                     display_time_us: i.display_time_us,
@@ -814,9 +881,15 @@ impl RustLocalGalleryStore {
                     pixel_w: i.pixel_w,
                     pixel_h: i.pixel_h,
                     duration_ms: i.duration_ms,
+                    capture_fps_milli: i.capture_fps_milli,
                     display_name: i.display_name,
                     relative_path: i.relative_path,
+                    mime_type: i.mime_type,
                     revision_stamp: i.revision_stamp,
+                    burst_id: i.burst_id,
+                    represents_burst: i.represents_burst,
+                    has_adjustments: i.has_adjustments,
+                    original_document_id: i.original_document_id,
                 })
                 .collect(),
             next_cursor: page.next_cursor.map(|c| LocalTimelineCursor {

@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use crate::{Error, LocalStoreIdentity, Result};
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS local_library_meta (
@@ -39,9 +39,12 @@ CREATE TABLE IF NOT EXISTS local_sources (
     verified_visibility_epoch INTEGER NOT NULL DEFAULT 0,
     media_type                INTEGER NOT NULL,
     subtypes_mask             INTEGER NOT NULL DEFAULT 0,
+    playback_style            INTEGER NOT NULL DEFAULT 0,
     source_type               INTEGER NOT NULL DEFAULT 0,
     is_icloud_shared          INTEGER NOT NULL DEFAULT 0,
     is_hidden                 INTEGER NOT NULL DEFAULT 0,
+    is_favorite               INTEGER NOT NULL DEFAULT 0,
+    is_drm                    INTEGER NOT NULL DEFAULT 0,
     capture_time_us           INTEGER,
     capture_time_source       TEXT NOT NULL DEFAULT 'none',
     display_time_us           INTEGER NOT NULL,
@@ -52,8 +55,12 @@ CREATE TABLE IF NOT EXISTS local_sources (
     pixel_h                   INTEGER,
     orientation               INTEGER,
     duration_ms               INTEGER,
+    capture_fps_milli         INTEGER,
     relative_path             TEXT,
     mime_type                 TEXT,
+    document_id               TEXT,
+    original_document_id      TEXT,
+    instance_id               TEXT,
     revision_stamp            TEXT,
     generation_modified       INTEGER,
     burst_id                  TEXT,
@@ -104,6 +111,10 @@ CREATE INDEX IF NOT EXISTS idx_ls_relative_path
 CREATE INDEX IF NOT EXISTS idx_ls_cloud
     ON local_sources(cloud_id)
     WHERE cloud_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_ls_android_orig_doc
+    ON local_sources(scope_key, original_document_id)
+    WHERE original_document_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS device_albums (
     album_key        TEXT PRIMARY KEY,

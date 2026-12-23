@@ -10,8 +10,8 @@ use crate::{
     AndroidIdentity, AndroidLiveIdentity, AssetAvailability, BatchApplyReport, CaptureTimeSource,
     ChangedAlbum, ChangedSource, ChangesBatch, DeviceAlbumSummary, DisplayTimeSource, Error,
     IosAlbumEvent, IosIncrementalBatch, LazyMetadataUpdate, LocalStoreIdentity, MediaType,
-    PlatformKind, Result, ScanCompleteReport, ScanCompletionOutcome, ScanKind, ScanTicket,
-    ScannedAlbum, ScannedAsset, ScopeState, TimelineCursor, UnseenPolicy, VisibleAsset,
+    PlatformKind, PlaybackStyle, Result, ScanCompleteReport, ScanCompletionOutcome, ScanKind,
+    ScanTicket, ScannedAlbum, ScannedAsset, ScopeState, TimelineCursor, UnseenPolicy, VisibleAsset,
     VisiblePage,
 };
 
@@ -599,10 +599,13 @@ impl LocalGalleryStore {
                 let mut stmt = conn.prepare(
                     "SELECT ls.source_id, ls.scope_key, ls.library_epoch, st.visibility_epoch, \
                             ls.platform_kind, ls.ios_local_id, ls.volume_name, ls.media_store_id, \
-                            ls.generation_added, ls.media_type, ls.capture_time_us, \
+                            ls.generation_added, ls.media_type, ls.subtypes_mask, \
+                            ls.playback_style, ls.is_favorite, ls.is_drm, ls.capture_time_us, \
                             ls.capture_time_source, ls.display_time_us, ls.display_time_source, \
-                            ls.pixel_w, ls.pixel_h, ls.duration_ms, ls.display_name, \
-                            ls.relative_path, ls.revision_stamp \
+                            ls.pixel_w, ls.pixel_h, ls.duration_ms, ls.capture_fps_milli, \
+                            ls.display_name, ls.relative_path, ls.mime_type, ls.revision_stamp, \
+                            ls.burst_id, ls.represents_burst, ls.has_adjustments, \
+                            ls.original_document_id \
                      FROM local_sources ls \
                      JOIN local_library_state st ON st.scope_key = ls.scope_key \
                      WHERE ls.scope_key = ?1 \
@@ -622,10 +625,13 @@ impl LocalGalleryStore {
                 let mut stmt = conn.prepare(
                     "SELECT ls.source_id, ls.scope_key, ls.library_epoch, st.visibility_epoch, \
                             ls.platform_kind, ls.ios_local_id, ls.volume_name, ls.media_store_id, \
-                            ls.generation_added, ls.media_type, ls.capture_time_us, \
+                            ls.generation_added, ls.media_type, ls.subtypes_mask, \
+                            ls.playback_style, ls.is_favorite, ls.is_drm, ls.capture_time_us, \
                             ls.capture_time_source, ls.display_time_us, ls.display_time_source, \
-                            ls.pixel_w, ls.pixel_h, ls.duration_ms, ls.display_name, \
-                            ls.relative_path, ls.revision_stamp \
+                            ls.pixel_w, ls.pixel_h, ls.duration_ms, ls.capture_fps_milli, \
+                            ls.display_name, ls.relative_path, ls.mime_type, ls.revision_stamp, \
+                            ls.burst_id, ls.represents_burst, ls.has_adjustments, \
+                            ls.original_document_id \
                      FROM local_sources ls \
                      JOIN local_library_state st ON st.scope_key = ls.scope_key \
                      WHERE ls.scope_key = ?1 \
@@ -641,10 +647,13 @@ impl LocalGalleryStore {
                 let mut stmt = conn.prepare(
                     "SELECT ls.source_id, ls.scope_key, ls.library_epoch, st.visibility_epoch, \
                             ls.platform_kind, ls.ios_local_id, ls.volume_name, ls.media_store_id, \
-                            ls.generation_added, ls.media_type, ls.capture_time_us, \
+                            ls.generation_added, ls.media_type, ls.subtypes_mask, \
+                            ls.playback_style, ls.is_favorite, ls.is_drm, ls.capture_time_us, \
                             ls.capture_time_source, ls.display_time_us, ls.display_time_source, \
-                            ls.pixel_w, ls.pixel_h, ls.duration_ms, ls.display_name, \
-                            ls.relative_path, ls.revision_stamp \
+                            ls.pixel_w, ls.pixel_h, ls.duration_ms, ls.capture_fps_milli, \
+                            ls.display_name, ls.relative_path, ls.mime_type, ls.revision_stamp, \
+                            ls.burst_id, ls.represents_burst, ls.has_adjustments, \
+                            ls.original_document_id \
                      FROM local_sources ls \
                      JOIN local_library_state st ON st.scope_key = ls.scope_key \
                      WHERE ls.availability = 0 \
@@ -663,10 +672,13 @@ impl LocalGalleryStore {
                 let mut stmt = conn.prepare(
                     "SELECT ls.source_id, ls.scope_key, ls.library_epoch, st.visibility_epoch, \
                             ls.platform_kind, ls.ios_local_id, ls.volume_name, ls.media_store_id, \
-                            ls.generation_added, ls.media_type, ls.capture_time_us, \
+                            ls.generation_added, ls.media_type, ls.subtypes_mask, \
+                            ls.playback_style, ls.is_favorite, ls.is_drm, ls.capture_time_us, \
                             ls.capture_time_source, ls.display_time_us, ls.display_time_source, \
-                            ls.pixel_w, ls.pixel_h, ls.duration_ms, ls.display_name, \
-                            ls.relative_path, ls.revision_stamp \
+                            ls.pixel_w, ls.pixel_h, ls.duration_ms, ls.capture_fps_milli, \
+                            ls.display_name, ls.relative_path, ls.mime_type, ls.revision_stamp, \
+                            ls.burst_id, ls.represents_burst, ls.has_adjustments, \
+                            ls.original_document_id \
                      FROM local_sources ls \
                      JOIN local_library_state st ON st.scope_key = ls.scope_key \
                      WHERE ls.availability = 0 \
@@ -837,9 +849,12 @@ impl LocalGalleryStore {
             let mut stmt = conn.prepare(
                 "SELECT source_id, change_seq, scope_key, library_epoch, verified_visibility_epoch, \
                         platform_kind, ios_local_id, volume_name, media_store_id, generation_added, \
-                        media_type, capture_time_us, capture_time_source, display_time_us, \
+                        media_type, subtypes_mask, playback_style, is_favorite, is_drm, \
+                        capture_time_us, capture_time_source, display_time_us, \
                         display_time_source, availability, observation_gen, has_adjustments, \
-                        revision_stamp, cloud_id, adjustment_hash, content_hash \
+                        burst_id, represents_burst, mime_type, capture_fps_milli, document_id, \
+                        original_document_id, instance_id, revision_stamp, cloud_id, \
+                        adjustment_hash, content_hash \
                  FROM local_sources \
                  WHERE change_seq > ?1 \
                  ORDER BY change_seq ASC \
@@ -860,9 +875,8 @@ impl LocalGalleryStore {
                     }
                     _ => None,
                 };
-                let cap_src: String = row.get(12)?;
-                let disp_src: String = row.get(14)?;
-                let has_adj: i64 = row.get(17)?;
+                let cap_src: String = row.get(16)?;
+                let disp_src: String = row.get(18)?;
                 Ok(ChangedSource {
                     source_id: row.get(0)?,
                     change_seq: row.get(1)?,
@@ -873,17 +887,28 @@ impl LocalGalleryStore {
                     ios_local_id: row.get(6)?,
                     android_identity,
                     media_type: MediaType::from_i64(row.get(10)?),
-                    capture_time_us: row.get(11)?,
+                    subtypes_mask: row.get(11)?,
+                    playback_style: PlaybackStyle::from_i64(row.get(12)?),
+                    is_favorite: row.get::<_, i64>(13)? != 0,
+                    is_drm: row.get::<_, i64>(14)? != 0,
+                    capture_time_us: row.get(15)?,
                     capture_time_source: CaptureTimeSource::parse(&cap_src),
-                    display_time_us: row.get(13)?,
+                    display_time_us: row.get(17)?,
                     display_time_source: DisplayTimeSource::parse(&disp_src),
-                    availability: AssetAvailability::from_i64(row.get(15)?),
-                    observation_gen: row.get(16)?,
-                    has_adjustments: has_adj != 0,
-                    revision_stamp: row.get(18)?,
-                    cloud_id: row.get(19)?,
-                    adjustment_hash: row.get(20)?,
-                    content_hash: row.get(21)?,
+                    availability: AssetAvailability::from_i64(row.get(19)?),
+                    observation_gen: row.get(20)?,
+                    has_adjustments: row.get::<_, i64>(21)? != 0,
+                    burst_id: row.get(22)?,
+                    represents_burst: row.get::<_, i64>(23)? != 0,
+                    mime_type: row.get(24)?,
+                    capture_fps_milli: row.get(25)?,
+                    document_id: row.get(26)?,
+                    original_document_id: row.get(27)?,
+                    instance_id: row.get(28)?,
+                    revision_stamp: row.get(29)?,
+                    cloud_id: row.get(30)?,
+                    adjustment_hash: row.get(31)?,
+                    content_hash: row.get(32)?,
                 })
             })?;
             rows.collect::<std::result::Result<Vec<_>, _>>()?
@@ -1117,6 +1142,7 @@ fn upsert_asset(
             || found.generation_modified != asset.generation_modified
             || found.modified_at_us != asset.modified_at_us
             || found.has_adjustments != asset.has_adjustments
+            || (asset.instance_id.is_some() && found.instance_id != asset.instance_id)
             || (asset.pixel_w.is_some() && found.pixel_w != asset.pixel_w)
             || (asset.pixel_h.is_some() && found.pixel_h != asset.pixel_h);
         let obs_gen = if content_touched {
@@ -1141,32 +1167,39 @@ fn upsert_asset(
                  verified_visibility_epoch = ?8, \
                  media_type = ?9, \
                  subtypes_mask = ?10, \
-                 source_type = ?11, \
-                 is_icloud_shared = ?12, \
-                 is_hidden = ?13, \
-                 capture_time_us = COALESCE(?14, capture_time_us), \
-                 capture_time_source = CASE WHEN ?14 IS NOT NULL THEN ?15 ELSE capture_time_source END, \
-                 display_time_us = CASE WHEN ?14 IS NULL AND capture_time_us IS NOT NULL THEN display_time_us ELSE ?16 END, \
-                 display_time_source = CASE WHEN ?14 IS NULL AND capture_time_us IS NOT NULL THEN display_time_source ELSE ?17 END, \
-                 modified_at_us = ?18, \
-                 added_at_us = COALESCE(?19, added_at_us), \
-                 pixel_w = COALESCE(?20, pixel_w), \
-                 pixel_h = COALESCE(?21, pixel_h), \
-                 orientation = COALESCE(?22, orientation), \
-                 duration_ms = COALESCE(?23, duration_ms), \
-                 relative_path = COALESCE(?24, relative_path), \
-                 mime_type = COALESCE(?25, mime_type), \
-                 revision_stamp = ?26, \
-                 generation_modified = ?27, \
-                 burst_id = ?28, \
-                 represents_burst = ?29, \
-                 has_adjustments = ?30, \
-                 adjustment_hash = CASE WHEN ?30 = 0 THEN NULL ELSE adjustment_hash END, \
-                 display_name = COALESCE(?31, display_name), \
-                 size_bytes = COALESCE(?32, size_bytes), \
-                 cloud_id = COALESCE(?33, cloud_id), \
-                 observation_gen = ?34, \
-                 availability = ?35 \
+                 playback_style = ?11, \
+                 source_type = ?12, \
+                 is_icloud_shared = ?13, \
+                 is_hidden = ?14, \
+                 is_favorite = ?15, \
+                 is_drm = ?16, \
+                 capture_time_us = COALESCE(?17, capture_time_us), \
+                 capture_time_source = CASE WHEN ?17 IS NOT NULL THEN ?18 ELSE capture_time_source END, \
+                 display_time_us = CASE WHEN ?17 IS NULL AND capture_time_us IS NOT NULL THEN display_time_us ELSE ?19 END, \
+                 display_time_source = CASE WHEN ?17 IS NULL AND capture_time_us IS NOT NULL THEN display_time_source ELSE ?20 END, \
+                 modified_at_us = ?21, \
+                 added_at_us = COALESCE(?22, added_at_us), \
+                 pixel_w = COALESCE(?23, pixel_w), \
+                 pixel_h = COALESCE(?24, pixel_h), \
+                 orientation = COALESCE(?25, orientation), \
+                 duration_ms = COALESCE(?26, duration_ms), \
+                 capture_fps_milli = COALESCE(?27, capture_fps_milli), \
+                 relative_path = COALESCE(?28, relative_path), \
+                 mime_type = COALESCE(?29, mime_type), \
+                 document_id = COALESCE(?30, document_id), \
+                 original_document_id = COALESCE(?31, original_document_id), \
+                 instance_id = COALESCE(?32, instance_id), \
+                 revision_stamp = ?33, \
+                 generation_modified = ?34, \
+                 burst_id = ?35, \
+                 represents_burst = ?36, \
+                 has_adjustments = ?37, \
+                 adjustment_hash = CASE WHEN ?37 = 0 THEN NULL ELSE adjustment_hash END, \
+                 display_name = COALESCE(?38, display_name), \
+                 size_bytes = COALESCE(?39, size_bytes), \
+                 cloud_id = COALESCE(?40, cloud_id), \
+                 observation_gen = ?41, \
+                 availability = ?42 \
              WHERE source_id = ?1",
             params![
                 found.source_id,
@@ -1179,9 +1212,12 @@ fn upsert_asset(
                 ticket.visibility_epoch,
                 asset.media_type.to_i64(),
                 asset.subtypes_mask,
+                asset.playback_style.to_i64(),
                 asset.source_type,
                 i64::from(asset.is_icloud_shared),
                 i64::from(asset.is_hidden),
+                i64::from(asset.is_favorite),
+                i64::from(asset.is_drm),
                 asset.capture_time_us,
                 asset.capture_time_source.as_str(),
                 asset.display_time_us,
@@ -1192,8 +1228,12 @@ fn upsert_asset(
                 asset.pixel_h,
                 asset.orientation,
                 asset.duration_ms,
+                asset.capture_fps_milli,
                 asset.relative_path,
                 asset.mime_type,
+                asset.document_id,
+                asset.original_document_id,
+                asset.instance_id,
                 asset.revision_stamp,
                 asset.generation_modified,
                 asset.burst_id,
@@ -1218,21 +1258,23 @@ fn upsert_asset(
         "INSERT INTO local_sources ( \
             change_seq, scope_key, library_epoch, platform_kind, ios_local_id, \
             volume_name, media_store_id, generation_added, last_seen_scan_id, \
-            verified_visibility_epoch, media_type, subtypes_mask, source_type, \
-            is_icloud_shared, is_hidden, capture_time_us, capture_time_source, \
-            display_time_us, display_time_source, modified_at_us, added_at_us, \
-            pixel_w, pixel_h, orientation, duration_ms, relative_path, mime_type, \
+            verified_visibility_epoch, media_type, subtypes_mask, playback_style, source_type, \
+            is_icloud_shared, is_hidden, is_favorite, is_drm, capture_time_us, \
+            capture_time_source, display_time_us, display_time_source, modified_at_us, \
+            added_at_us, pixel_w, pixel_h, orientation, duration_ms, capture_fps_milli, \
+            relative_path, mime_type, document_id, original_document_id, instance_id, \
             revision_stamp, generation_modified, burst_id, represents_burst, \
             has_adjustments, display_name, size_bytes, cloud_id, observation_gen, availability \
          ) VALUES ( \
             ?1, ?2, ?3, ?4, ?5, \
             ?6, ?7, ?8, ?9, \
-            ?10, ?11, ?12, ?13, \
-            ?14, ?15, ?16, ?17, \
-            ?18, ?19, ?20, ?21, \
-            ?22, ?23, ?24, ?25, ?26, ?27, \
-            ?28, ?29, ?30, ?31, \
-            ?32, ?33, ?34, ?35, 1, ?36 \
+            ?10, ?11, ?12, ?13, ?14, \
+            ?15, ?16, ?17, ?18, ?19, \
+            ?20, ?21, ?22, ?23, \
+            ?24, ?25, ?26, ?27, ?28, ?29, \
+            ?30, ?31, ?32, ?33, ?34, \
+            ?35, ?36, ?37, ?38, \
+            ?39, ?40, ?41, ?42, 1, ?43 \
          )",
         params![
             seq,
@@ -1247,9 +1289,12 @@ fn upsert_asset(
             ticket.visibility_epoch,
             asset.media_type.to_i64(),
             asset.subtypes_mask,
+            asset.playback_style.to_i64(),
             asset.source_type,
             i64::from(asset.is_icloud_shared),
             i64::from(asset.is_hidden),
+            i64::from(asset.is_favorite),
+            i64::from(asset.is_drm),
             asset.capture_time_us,
             asset.capture_time_source.as_str(),
             asset.display_time_us,
@@ -1260,8 +1305,12 @@ fn upsert_asset(
             asset.pixel_h,
             asset.orientation,
             asset.duration_ms,
+            asset.capture_fps_milli,
             asset.relative_path,
             asset.mime_type,
+            asset.document_id,
+            asset.original_document_id,
+            asset.instance_id,
             asset.revision_stamp,
             asset.generation_modified,
             asset.burst_id,
@@ -1281,10 +1330,12 @@ fn upsert_asset(
 }
 
 const EXISTING_ROW_COLUMNS: &str = "source_id, scope_key, verified_visibility_epoch, availability, \
-    observation_gen, media_type, subtypes_mask, source_type, is_icloud_shared, is_hidden, \
-    capture_time_us, display_time_us, modified_at_us, added_at_us, pixel_w, pixel_h, orientation, \
-    duration_ms, relative_path, mime_type, revision_stamp, generation_modified, burst_id, \
-    represents_burst, has_adjustments, display_name, size_bytes, cloud_id";
+    observation_gen, media_type, subtypes_mask, playback_style, source_type, is_icloud_shared, \
+    is_hidden, is_favorite, is_drm, capture_time_us, display_time_us, modified_at_us, \
+    added_at_us, pixel_w, pixel_h, orientation, duration_ms, capture_fps_milli, relative_path, \
+    mime_type, document_id, original_document_id, instance_id, revision_stamp, \
+    generation_modified, burst_id, represents_burst, has_adjustments, display_name, size_bytes, \
+    cloud_id";
 
 struct ExistingRow {
     source_id: i64,
@@ -1294,9 +1345,12 @@ struct ExistingRow {
     observation_gen: i64,
     media_type: MediaType,
     subtypes_mask: i64,
+    playback_style: PlaybackStyle,
     source_type: i64,
     is_icloud_shared: bool,
     is_hidden: bool,
+    is_favorite: bool,
+    is_drm: bool,
     capture_time_us: Option<i64>,
     display_time_us: i64,
     modified_at_us: Option<i64>,
@@ -1305,8 +1359,12 @@ struct ExistingRow {
     pixel_h: Option<i32>,
     orientation: Option<i32>,
     duration_ms: Option<i64>,
+    capture_fps_milli: Option<i32>,
     relative_path: Option<String>,
     mime_type: Option<String>,
+    document_id: Option<String>,
+    original_document_id: Option<String>,
+    instance_id: Option<String>,
     revision_stamp: Option<String>,
     generation_modified: Option<i64>,
     burst_id: Option<String>,
@@ -1328,27 +1386,34 @@ impl ExistingRow {
             observation_gen: row.get(4)?,
             media_type: MediaType::from_i64(row.get(5)?),
             subtypes_mask: row.get(6)?,
-            source_type: row.get(7)?,
-            is_icloud_shared: row.get::<_, i64>(8)? != 0,
-            is_hidden: row.get::<_, i64>(9)? != 0,
-            capture_time_us: row.get(10)?,
-            display_time_us: row.get(11)?,
-            modified_at_us: row.get(12)?,
-            added_at_us: row.get(13)?,
-            pixel_w: row.get(14)?,
-            pixel_h: row.get(15)?,
-            orientation: row.get(16)?,
-            duration_ms: row.get(17)?,
-            relative_path: row.get(18)?,
-            mime_type: row.get(19)?,
-            revision_stamp: row.get(20)?,
-            generation_modified: row.get(21)?,
-            burst_id: row.get(22)?,
-            represents_burst: row.get::<_, i64>(23)? != 0,
-            has_adjustments: row.get::<_, i64>(24)? != 0,
-            display_name: row.get(25)?,
-            size_bytes: row.get(26)?,
-            cloud_id: row.get(27)?,
+            playback_style: PlaybackStyle::from_i64(row.get(7)?),
+            source_type: row.get(8)?,
+            is_icloud_shared: row.get::<_, i64>(9)? != 0,
+            is_hidden: row.get::<_, i64>(10)? != 0,
+            is_favorite: row.get::<_, i64>(11)? != 0,
+            is_drm: row.get::<_, i64>(12)? != 0,
+            capture_time_us: row.get(13)?,
+            display_time_us: row.get(14)?,
+            modified_at_us: row.get(15)?,
+            added_at_us: row.get(16)?,
+            pixel_w: row.get(17)?,
+            pixel_h: row.get(18)?,
+            orientation: row.get(19)?,
+            duration_ms: row.get(20)?,
+            capture_fps_milli: row.get(21)?,
+            relative_path: row.get(22)?,
+            mime_type: row.get(23)?,
+            document_id: row.get(24)?,
+            original_document_id: row.get(25)?,
+            instance_id: row.get(26)?,
+            revision_stamp: row.get(27)?,
+            generation_modified: row.get(28)?,
+            burst_id: row.get(29)?,
+            represents_burst: row.get::<_, i64>(30)? != 0,
+            has_adjustments: row.get::<_, i64>(31)? != 0,
+            display_name: row.get(32)?,
+            size_bytes: row.get(33)?,
+            cloud_id: row.get(34)?,
             rematched,
         })
     }
@@ -1361,9 +1426,12 @@ impl ExistingRow {
             || self.availability != asset.availability
             || self.media_type != asset.media_type
             || self.subtypes_mask != asset.subtypes_mask
+            || self.playback_style != asset.playback_style
             || self.source_type != asset.source_type
             || self.is_icloud_shared != asset.is_icloud_shared
             || self.is_hidden != asset.is_hidden
+            || self.is_favorite != asset.is_favorite
+            || self.is_drm != asset.is_drm
             || (asset.capture_time_us.is_some() && self.capture_time_us != asset.capture_time_us)
             || (!preserves_exif_display && self.display_time_us != asset.display_time_us)
             || self.modified_at_us != asset.modified_at_us
@@ -1372,8 +1440,14 @@ impl ExistingRow {
             || (asset.pixel_h.is_some() && self.pixel_h != asset.pixel_h)
             || (asset.orientation.is_some() && self.orientation != asset.orientation)
             || (asset.duration_ms.is_some() && self.duration_ms != asset.duration_ms)
+            || (asset.capture_fps_milli.is_some()
+                && self.capture_fps_milli != asset.capture_fps_milli)
             || (asset.relative_path.is_some() && self.relative_path != asset.relative_path)
             || (asset.mime_type.is_some() && self.mime_type != asset.mime_type)
+            || (asset.document_id.is_some() && self.document_id != asset.document_id)
+            || (asset.original_document_id.is_some()
+                && self.original_document_id != asset.original_document_id)
+            || (asset.instance_id.is_some() && self.instance_id != asset.instance_id)
             || self.revision_stamp != asset.revision_stamp
             || self.generation_modified != asset.generation_modified
             || self.burst_id != asset.burst_id
@@ -1712,8 +1786,8 @@ fn map_visible_asset(row: &rusqlite::Row<'_>) -> rusqlite::Result<VisibleAsset> 
         }
         _ => None,
     };
-    let cap_src: String = row.get(11)?;
-    let disp_src: String = row.get(13)?;
+    let cap_src: String = row.get(15)?;
+    let disp_src: String = row.get(17)?;
     Ok(VisibleAsset {
         source_id: row.get(0)?,
         scope_key: row.get(1)?,
@@ -1723,16 +1797,26 @@ fn map_visible_asset(row: &rusqlite::Row<'_>) -> rusqlite::Result<VisibleAsset> 
         ios_local_id: row.get(5)?,
         android_identity,
         media_type: MediaType::from_i64(row.get(9)?),
-        capture_time_us: row.get(10)?,
+        subtypes_mask: row.get(10)?,
+        playback_style: PlaybackStyle::from_i64(row.get(11)?),
+        is_favorite: row.get::<_, i64>(12)? != 0,
+        is_drm: row.get::<_, i64>(13)? != 0,
+        capture_time_us: row.get(14)?,
         capture_time_source: CaptureTimeSource::parse(&cap_src),
-        display_time_us: row.get(12)?,
+        display_time_us: row.get(16)?,
         display_time_source: DisplayTimeSource::parse(&disp_src),
-        pixel_w: row.get(14)?,
-        pixel_h: row.get(15)?,
-        duration_ms: row.get(16)?,
-        display_name: row.get(17)?,
-        relative_path: row.get(18)?,
-        revision_stamp: row.get(19)?,
+        pixel_w: row.get(18)?,
+        pixel_h: row.get(19)?,
+        duration_ms: row.get(20)?,
+        capture_fps_milli: row.get(21)?,
+        display_name: row.get(22)?,
+        relative_path: row.get(23)?,
+        mime_type: row.get(24)?,
+        revision_stamp: row.get(25)?,
+        burst_id: row.get(26)?,
+        represents_burst: row.get::<_, i64>(27)? != 0,
+        has_adjustments: row.get::<_, i64>(28)? != 0,
+        original_document_id: row.get(29)?,
     })
 }
 

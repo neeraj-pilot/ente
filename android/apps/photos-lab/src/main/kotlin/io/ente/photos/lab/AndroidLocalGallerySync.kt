@@ -20,6 +20,7 @@ import io.ente.photos.lab.bindings.LocalCaptureTimeSource
 import io.ente.photos.lab.bindings.LocalDisplayTimeSource
 import io.ente.photos.lab.bindings.LocalMediaType
 import io.ente.photos.lab.bindings.LocalPlatformKind
+import io.ente.photos.lab.bindings.LocalPlaybackStyle
 import io.ente.photos.lab.bindings.LocalScanCompletionOutcome
 import io.ente.photos.lab.bindings.LocalScanKind
 import io.ente.photos.lab.bindings.LocalScannedAlbum
@@ -28,6 +29,7 @@ import io.ente.photos.lab.bindings.LocalStoreException
 import io.ente.photos.lab.bindings.LocalUnseenPolicy
 import io.ente.photos.lab.bindings.RustLocalGalleryStore
 import java.util.UUID
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -445,6 +447,9 @@ private fun DeviceAsset.toLocalScannedAsset(firstSeenFallbackUs: Long): LocalSca
             DeviceMediaType.VIDEO -> LocalMediaType.VIDEO
         }
 
+    val captureFpsMilli =
+        captureFrameRate?.takeIf { it.isFinite() && it > 0f }?.let { (it * 1_000f).roundToInt() }
+
     return LocalScannedAsset(
         platformKind = LocalPlatformKind.ANDROID,
         iosLocalId = null,
@@ -456,9 +461,12 @@ private fun DeviceAsset.toLocalScannedAsset(firstSeenFallbackUs: Long): LocalSca
             ),
         mediaType = mappedMediaType,
         subtypesMask = 0L,
+        playbackStyle = LocalPlaybackStyle.UNKNOWN,
         sourceType = 0L,
         isIcloudShared = false,
         isHidden = false,
+        isFavorite = isFavorite,
+        isDrm = isDrm,
         captureTimeUs = captureUs,
         captureTimeSource = captureSource,
         displayTimeUs = displayUs,
@@ -469,8 +477,12 @@ private fun DeviceAsset.toLocalScannedAsset(firstSeenFallbackUs: Long): LocalSca
         pixelH = height?.takeIf { it > 0 },
         orientation = orientationDegrees,
         durationMs = durationMillis?.takeIf { it > 0L },
+        captureFpsMilli = captureFpsMilli,
         relativePath = relativePath,
         mimeType = mimeType,
+        documentId = documentId,
+        originalDocumentId = originalDocumentId,
+        instanceId = instanceId,
         revisionStamp = null,
         generationModified = generationModified,
         burstId = null,

@@ -13,8 +13,9 @@ pub use types::{
     AndroidIdentity, AndroidLiveIdentity, AssetAvailability, BatchApplyReport, CaptureTimeSource,
     ChangedAlbum, ChangedSource, ChangesBatch, DeviceAlbumSummary, DisplayTimeSource,
     IosAlbumEvent, IosIncrementalBatch, LazyMetadataUpdate, LocalStoreIdentity, MediaType,
-    PlatformKind, ScanCompleteReport, ScanCompletionOutcome, ScanKind, ScanTicket, ScannedAlbum,
-    ScannedAsset, ScopeState, TimelineCursor, UnseenPolicy, VisibleAsset, VisiblePage,
+    PlatformKind, PlaybackStyle, ScanCompleteReport, ScanCompletionOutcome, ScanKind, ScanTicket,
+    ScannedAlbum, ScannedAsset, ScopeState, TimelineCursor, UnseenPolicy, VisibleAsset,
+    VisiblePage,
 };
 
 #[derive(Debug, thiserror::Error)]
