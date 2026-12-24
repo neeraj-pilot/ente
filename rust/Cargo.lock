@@ -2955,6 +2955,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "unicode-properties",
  "url",
 ]
 
@@ -3043,6 +3044,7 @@ dependencies = [
  "ente-vecdb",
  "flutter_rust_bridge",
  "log",
+ "serde_json",
  "tempfile",
  "zip",
 ]

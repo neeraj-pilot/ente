@@ -150,7 +150,7 @@ fn interior_pages(photos: &[Photo], mut indices: &[usize]) -> Vec<Page> {
     pages
 }
 
-fn assemble(photos: &[Photo], indices: &[usize], min_pages: usize) -> Vec<Page> {
+pub(crate) fn assemble(photos: &[Photo], indices: &[usize], min_pages: usize) -> Vec<Page> {
     let Some((&cover, interior)) = indices.split_first() else {
         return Vec::new();
     };
