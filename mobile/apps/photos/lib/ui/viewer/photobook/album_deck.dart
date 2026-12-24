@@ -188,6 +188,23 @@ class AlbumDeck extends Deck {
     }
   }
 
+  Future<PhotobookPrint> printJob(String path) => _editor.printJob(path: path);
+
+  Future<ui.Image?> printImage(int id, Size target) async {
+    final path = await _original(id);
+    if (path == null) return null;
+    try {
+      return await decodePreview(
+        await ui.ImmutableBuffer.fromFilePath(path.path),
+        8192,
+        fill: target,
+      );
+    } catch (_) {
+      _originals.remove(id);
+      return null;
+    }
+  }
+
   @override
   Future<ui.Image?> render(int page, int size) =>
       renderBookPage(doc, page, size, (id, _) => _preview(id, size));

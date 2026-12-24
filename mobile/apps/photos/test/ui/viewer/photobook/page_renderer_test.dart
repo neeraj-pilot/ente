@@ -1,4 +1,5 @@
 import "dart:async";
+import "dart:typed_data";
 import "dart:ui" as ui;
 
 import "package:flutter_test/flutter_test.dart";
@@ -30,6 +31,54 @@ Future<ui.Color> _pixel(ui.Image image, int x, int y) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test("printing stays one page ahead and waits for the last write", () async {
+    final writes = List.generate(3, (_) => Completer<void>());
+    final rendered = <int>[];
+    var finished = false;
+    final done = renderPrintPages(
+      count: writes.length,
+      render: (i) async {
+        rendered.add(i);
+        return Uint8List(4);
+      },
+      encode: (i, _) => writes[i].future,
+    ).whenComplete(() => finished = true);
+    await pumpEventQueue();
+    expect(rendered, [0, 1]);
+    writes[0].complete();
+    writes[1].complete();
+    await pumpEventQueue();
+    expect(finished, isFalse);
+    writes.last.complete();
+    await done;
+  });
+
+  for (final failed in ["render", "encode"]) {
+    test("$failed failure waits for the other print operation", () async {
+      final render = Completer<Uint8List>();
+      final encode = Completer<void>();
+      final error = StateError(failed);
+      var finished = false;
+      final done = renderPrintPages(
+        count: 2,
+        render: (i) => i == 0 ? Future.value(Uint8List(4)) : render.future,
+        encode: (_, _) => encode.future,
+      ).whenComplete(() => finished = true);
+      final check = expectLater(done, throwsA(same(error)));
+      await pumpEventQueue();
+      final failRender = failed == "render";
+      (failRender ? render : encode).completeError(error);
+      await pumpEventQueue();
+      expect(finished, isFalse);
+      if (failRender) {
+        encode.complete();
+      } else {
+        render.complete(Uint8List(4));
+      }
+      await check;
+    });
+  }
 
   test("a spread renders the two halves of the same crop", () async {
     final book = Document({

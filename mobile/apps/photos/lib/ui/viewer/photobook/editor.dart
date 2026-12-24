@@ -8,6 +8,7 @@ import 'package:photos/models/file/file_type.dart';
 import 'package:photos/ui/viewer/photobook/album_deck.dart';
 import 'package:photos/ui/viewer/photobook/crop.dart';
 import 'package:photos/ui/viewer/photobook/deck.dart';
+import 'package:photos/ui/viewer/photobook/print_book.dart';
 import 'package:photos/ui/viewer/photobook/turn.dart';
 
 const _pine = Color(0xff205846);
@@ -335,9 +336,21 @@ class _EditorState extends State<_Editor> with SingleTickerProviderStateMixin {
     }
   }
 
+  Future<void> showPrint({required bool order}) =>
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => Theme(
+            data: Theme.of(context),
+            child: PrintBook(deck: deck, order: order),
+          ),
+        ),
+      );
+
   Future<void> menu() async {
     final captions = deck.captions;
     final actions = <String, VoidCallback>{
+      'Order book': () => showPrint(order: true),
+      'Export PDF': () => showPrint(order: false),
       'Spine title': title,
       if (captions.isNotEmpty)
         'Use photo captions': () async {
@@ -564,6 +577,17 @@ class _EditorState extends State<_Editor> with SingleTickerProviderStateMixin {
                       onPressed: () => setState(() => preview = !preview),
                       child: Text(preview ? 'Edit' : 'Preview'),
                     ),
+                    if (preview) ...[
+                      TextButton.icon(
+                        onPressed: () => showPrint(order: false),
+                        icon: const Icon(Icons.picture_as_pdf_outlined),
+                        label: const Text('PDF'),
+                      ),
+                      FilledButton.tonal(
+                        onPressed: () => showPrint(order: true),
+                        child: const Text('Order book'),
+                      ),
+                    ],
                   ],
                 ),
               ),

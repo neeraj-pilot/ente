@@ -1,4 +1,5 @@
 import "dart:math" as math;
+import "dart:typed_data";
 import "dart:ui" as ui;
 
 import "package:flutter_svg/flutter_svg.dart";
@@ -109,6 +110,24 @@ void _text(
   painter.paint(canvas, Offset(-painter.width / 2, -painter.height / 2));
   canvas.restore();
   painter.dispose();
+}
+
+Future<void> renderPrintPages({
+  required int count,
+  required Future<Uint8List> Function(int index) render,
+  required Future<void> Function(int index, Uint8List rgba) encode,
+}) async {
+  Future<void>? encoding;
+  for (var i = 0; i < count; i++) {
+    late final Uint8List pixels;
+    Future<void> prepare() async {
+      pixels = await render(i);
+    }
+
+    await Future.wait([?encoding, prepare()]);
+    encoding = encode(i, pixels);
+  }
+  await encoding;
 }
 
 Future<ui.Image> renderBookPage(
