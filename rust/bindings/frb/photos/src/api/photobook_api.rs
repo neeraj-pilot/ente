@@ -1,9 +1,12 @@
 use ente_core::crypto::Key;
 use ente_frb_lib::session::{Session, SessionError};
+pub use ente_photobook::print::PrintError;
 use ente_photobook::{
     album,
     editor::{Book, Editor, Error, Snapshot},
+    format::PRINT_EDGE,
     import, motion,
+    print::{PrintInterrupt, PrintJob},
 };
 
 pub async fn create_photobook_import_link(
@@ -110,6 +113,12 @@ impl PhotobookEditor {
         )
     }
 
+    pub fn print_job(&self, path: String) -> Result<PhotobookPrint, PrintError> {
+        let book = self.editor.book().ok_or(PrintError::InvalidBook)?;
+        let job = PrintJob::new(book, path.as_ref())?;
+        Ok(PhotobookPrint { job })
+    }
+
     pub fn restore(&mut self, draft: String) -> String {
         snapshot(
             serde_json::from_str(&draft)
@@ -146,6 +155,85 @@ pub fn photobook_turn(progress: f32, grip: f32) -> (Vec<f32>, usize) {
 #[flutter_rust_bridge::frb(sync)]
 pub fn photobook_settle(from: f32, target: f32, velocity: f32, seconds: f32) -> f32 {
     motion::settle(from, target, velocity, seconds)
+}
+
+#[flutter_rust_bridge::frb(mirror(PrintError))]
+pub enum _PrintError {
+    Cancelled,
+    InvalidBook,
+    InvalidTitle,
+    Storage,
+    Encoding,
+    TooLarge,
+    Network,
+    Expired,
+    Busy,
+    Rejected,
+}
+
+#[flutter_rust_bridge::frb(opaque)]
+pub struct PhotobookPrint {
+    job: PrintJob,
+}
+
+#[flutter_rust_bridge::frb(opaque)]
+pub struct PhotobookPage {
+    rgba: Vec<u8>,
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn allocate_photobook_page(length: u32) -> Result<(PhotobookPage, i64), PrintError> {
+    if length != u32::from(PRINT_EDGE).pow(2) * 4 {
+        return Err(PrintError::Encoding);
+    }
+    let mut rgba = vec![0; length as usize];
+    let address = rgba.as_mut_ptr() as i64;
+    Ok((PhotobookPage { rgba }, address))
+}
+
+#[flutter_rust_bridge::frb(opaque)]
+pub struct PhotobookInterrupt {
+    interrupt: PrintInterrupt,
+}
+
+impl PhotobookInterrupt {
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn stop(&self) {
+        self.interrupt.stop();
+    }
+}
+
+impl PhotobookPrint {
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn interrupt(&self) -> PhotobookInterrupt {
+        PhotobookInterrupt {
+            interrupt: self.job.interrupt(),
+        }
+    }
+
+    pub fn start_pdf(&mut self) -> Result<u16, PrintError> {
+        self.job.start_pdf()
+    }
+
+    pub fn add_page(&mut self, index: u32, page: PhotobookPage) -> Result<(), PrintError> {
+        self.job.add_page(index as usize, page.rgba)
+    }
+
+    pub async fn check_delivery(&mut self, country: String) -> Result<bool, PrintError> {
+        self.job.check_delivery(&country).await
+    }
+
+    pub async fn upload_next(&mut self) -> Result<u8, PrintError> {
+        self.job.upload_next().await
+    }
+
+    pub async fn checkout(&mut self) -> Result<String, PrintError> {
+        self.job.checkout().await
+    }
+
+    pub async fn cancel(&mut self) {
+        self.job.cancel().await;
+    }
 }
 
 #[cfg(test)]

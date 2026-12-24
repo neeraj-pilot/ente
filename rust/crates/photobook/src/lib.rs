@@ -6,6 +6,10 @@ pub mod format;
 pub mod import;
 pub mod layout;
 pub mod motion;
+#[cfg(feature = "print")]
+mod order;
+#[cfg(feature = "print")]
+pub mod print;
 pub mod variants;
 
 #[cfg(feature = "pdf")]

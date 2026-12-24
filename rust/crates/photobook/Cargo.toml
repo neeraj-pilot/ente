@@ -7,17 +7,25 @@ default = ["pdf"]
 editor = ["dep:serde", "dep:unicode-properties"]
 import = ["dep:ente-collections", "dep:ente-core", "dep:serde", "dep:serde_json", "dep:thiserror", "dep:url"]
 pdf = ["dep:jpeg-encoder", "dep:moxcms"]
+print = ["editor", "pdf", "dep:ente-core", "dep:reqwest", "dep:serde_json", "dep:tokio", "dep:url"]
 
 [dependencies]
 ente-collections = { workspace = true, optional = true }
 ente-core = { workspace = true, optional = true }
 jpeg-encoder = { workspace = true, optional = true }
 moxcms = { workspace = true, optional = true }
+reqwest = { workspace = true, features = ["json", "query"], optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "sync", "time"], optional = true }
 unicode-properties = { version = "0.1.4", default-features = false, features = ["emoji"], optional = true }
 url = { workspace = true, optional = true }
+
+[dev-dependencies]
+mockito.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 
 [lints]
 workspace = true
