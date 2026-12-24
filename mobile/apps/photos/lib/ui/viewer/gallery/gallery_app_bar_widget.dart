@@ -60,6 +60,7 @@ import "package:photos/ui/viewer/gallery/state/gallery_files_inherited_widget.da
 import "package:photos/ui/viewer/gallery/state/inherited_search_filter_data.dart";
 import "package:photos/ui/viewer/hierarchical_search/app_bar_filter_chips.dart";
 import "package:photos/ui/viewer/location/edit_location_sheet.dart";
+import "package:photos/ui/viewer/photobook/editor.dart";
 import "package:photos/ui/viewer/photobook/photobook_button_stars.dart";
 import "package:photos/ui/viewer/photobook/photobook_sheet.dart";
 import 'package:photos/utils/dialog_util.dart';
@@ -397,7 +398,7 @@ class _GalleryAppBarWidgetState extends State<GalleryAppBarWidget> {
 
   VoidCallback? _photobookAction(BuildContext context) {
     final collection = widget.collection;
-    if (!flagService.photobook ||
+    if ((!inAppPhotobook && !flagService.photobook) ||
         collection == null ||
         (galleryType != GalleryType.ownedCollection &&
             galleryType != GalleryType.sharedCollection &&
@@ -408,7 +409,7 @@ class _GalleryAppBarWidgetState extends State<GalleryAppBarWidget> {
       return null;
     }
     final origin = endpointConfig.photobookOrigin;
-    if (origin == null) return null;
+    if (!inAppPhotobook && origin == null) return null;
     final files = GalleryFilesState.of(context).galleryFiles;
     if (files.isEmpty) return null;
     return () {
@@ -416,7 +417,11 @@ class _GalleryAppBarWidgetState extends State<GalleryAppBarWidget> {
         unawaited(localSettings.markPhotobookOpened());
         setState(() {});
       }
-      unawaited(showPhotobookSheet(context, collection, origin, files));
+      if (inAppPhotobook) {
+        unawaited(openPhotobookEditor(context, collection, files));
+      } else {
+        unawaited(showPhotobookSheet(context, collection, origin!, files));
+      }
     };
   }
 
