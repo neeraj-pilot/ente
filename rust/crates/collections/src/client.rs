@@ -1,7 +1,6 @@
 use ente_core::{
     Session, b64,
     crypto::{Header, Key, Nonce, blob, secretbox},
-    http,
 };
 use serde::{Deserialize, Serialize};
 
@@ -17,20 +16,22 @@ pub async fn diff(session: &Session, since: i64) -> Result<CollectionPage> {
     struct Response {
         collections: Vec<Collection>,
     }
-    let response: Response = http::retry(|| async {
-        session
-            .api
-            .get("/collections/v2")
-            .query(&[("sinceTime", since)])
-            .query(session.pq_marker())
-            .send()
-            .await?
-            .error_for_code()
-            .await?
-            .json()
-            .await
-    })
-    .await?;
+    let response: Response = session
+        .api
+        .retry(|| async {
+            session
+                .api
+                .get("/collections/v2")
+                .query(&[("sinceTime", since)])
+                .query(session.pq_marker())
+                .send()
+                .await?
+                .error_for_code()
+                .await?
+                .json()
+                .await
+        })
+        .await?;
     if response
         .collections
         .iter()
@@ -74,19 +75,21 @@ async fn files_diff_page(
         diff: Vec<File>,
         has_more: bool,
     }
-    let response: Response = http::retry(|| async {
-        let request = session
-            .api
-            .get("/collections/v2/diff")
-            .query(&[("collectionID", collection_id), ("sinceTime", since)]);
-        let request = if include_pending {
-            request.query(&[("includePending", true)])
-        } else {
-            request
-        };
-        request.send().await?.error_for_code().await?.json().await
-    })
-    .await?;
+    let response: Response = session
+        .api
+        .retry(|| async {
+            let request = session
+                .api
+                .get("/collections/v2/diff")
+                .query(&[("collectionID", collection_id), ("sinceTime", since)]);
+            let request = if include_pending {
+                request.query(&[("includePending", true)])
+            } else {
+                request
+            };
+            request.send().await?.error_for_code().await?.json().await
+        })
+        .await?;
     if response.diff.iter().any(|f| {
         f.id <= 0 || f.owner_id <= 0 || f.collection_id != collection_id || f.updation_time < since
     }) {
@@ -224,19 +227,21 @@ pub async fn trash_diff(session: &Session, since: i64) -> Result<TrashPage> {
         diff: Vec<TrashEntry>,
         has_more: bool,
     }
-    let response: Response = http::retry(|| async {
-        session
-            .api
-            .get("/trash/v2/diff")
-            .query(&[("sinceTime", since)])
-            .send()
-            .await?
-            .error_for_code()
-            .await?
-            .json()
-            .await
-    })
-    .await?;
+    let response: Response = session
+        .api
+        .retry(|| async {
+            session
+                .api
+                .get("/trash/v2/diff")
+                .query(&[("sinceTime", since)])
+                .send()
+                .await?
+                .error_for_code()
+                .await?
+                .json()
+                .await
+        })
+        .await?;
     if response
         .diff
         .iter()

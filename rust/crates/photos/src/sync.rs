@@ -21,6 +21,15 @@ pub enum Error {
     Open(#[from] files::Error),
 }
 
+impl ente_core::http::AsHttpError for Error {
+    fn as_http_error(&self) -> Option<&ente_core::http::Error> {
+        match self {
+            Self::Open(error) => error.as_http_error(),
+            _ => None,
+        }
+    }
+}
+
 pub enum Metadata {
     Cached,
     Opened {

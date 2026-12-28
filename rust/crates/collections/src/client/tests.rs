@@ -395,3 +395,40 @@ fn preserves_unknown_types_roles_and_raw_metadata() -> std::result::Result<(), s
     assert_eq!(encoded_file["action"], raw_file["action"]);
     Ok(())
 }
+
+#[tokio::test]
+async fn diff_exposes_auth_token_invalid_and_honors_session_cancel() -> Result<()> {
+    use ente_core::http::{AsHttpError, CancelToken};
+
+    let mut server = Server::new_async().await;
+    let mock = server
+        .mock("GET", "/collections/v2")
+        .match_query(Matcher::UrlEncoded("sinceTime".into(), "0".into()))
+        .with_status(401)
+        .with_body(r#"{"code":"AUTH_TOKEN_INVALID","message":"expired"}"#)
+        .expect(1)
+        .create_async()
+        .await;
+
+    let cancel = CancelToken::new();
+    let session = test_session(server.url())?.with_cancel(cancel.clone());
+    let Err(err) = diff(&session, 0).await else {
+        panic!("expected 401 error");
+    };
+    assert!(
+        err.as_http_error()
+            .is_some_and(ente_core::http::Error::is_auth_token_invalid)
+    );
+    mock.assert_async().await;
+
+    cancel.cancel();
+    let Err(cancelled) = diff(&session, 0).await else {
+        panic!("expected cancelled error");
+    };
+    assert!(
+        cancelled
+            .as_http_error()
+            .is_some_and(ente_core::http::Error::is_cancelled)
+    );
+    Ok(())
+}

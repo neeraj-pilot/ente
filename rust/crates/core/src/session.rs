@@ -1,6 +1,6 @@
 use crate::{
     crypto::{Key, SecretKey, hpke},
-    http::{Api, ApiConfig, Error, Http},
+    http::{Api, ApiConfig, CancelToken, Error, Http},
 };
 
 pub struct Session {
@@ -29,6 +29,11 @@ impl Session {
             secret_key,
             pq_secret_key,
         })
+    }
+
+    pub fn with_cancel(mut self, cancel: CancelToken) -> Self {
+        self.api = self.api.with_cancel(cancel);
+        self
     }
 
     pub fn pq_secret_key(&self) -> Option<&hpke::SecretKey> {

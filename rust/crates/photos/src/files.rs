@@ -83,6 +83,16 @@ pub enum Error {
     Metadata(#[from] MetadataError),
 }
 
+impl http::AsHttpError for Error {
+    fn as_http_error(&self) -> Option<&http::Error> {
+        match self {
+            Self::Http(error) => Some(error),
+            Self::Collections(error) => error.as_http_error(),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn download<W: std::io::Write>(
     session: &Session,
@@ -94,39 +104,42 @@ pub async fn download<W: std::io::Write>(
     use ente_core::crypto::stream::DecryptingWriter;
     use futures_util::StreamExt;
 
-    http::retry_if(
-        http::RetryProfile::Background,
-        || {
-            let output = output();
-            async move {
-                let output = output?;
-                let response = session
-                    .api
-                    .get(&format!("/files/download/v3/{id}"))
-                    .send()
-                    .await?;
-                if response.status() == 404 {
-                    return Err(Error::DownloadApiUnavailable(id));
+    session
+        .api
+        .retry_if(
+            http::RetryProfile::Background,
+            || {
+                let output = output();
+                async move {
+                    let output = output?;
+                    let response = session
+                        .api
+                        .get(&format!("/files/download/v3/{id}"))
+                        .send()
+                        .await?;
+                    if response.status() == 404 {
+                        return Err(Error::DownloadApiUnavailable(id));
+                    }
+                    let signed: DownloadUrl = response.error_for_code().await?.json().await?;
+                    let response = session
+                        .api
+                        .http()
+                        .get(&signed.url)
+                        .send()
+                        .await?
+                        .error_for_status()?;
+                    let mut body = std::pin::pin!(response.bytes_stream());
+                    let mut decryptor = DecryptingWriter::new(header, key, output);
+                    while let Some(chunk) = body.next().await {
+                        decryptor.write(&chunk?)?;
+                    }
+                    Ok(decryptor.finish()?)
                 }
-                let signed: DownloadUrl = response.error_for_code().await?.json().await?;
-                let response = session
-                    .api
-                    .http()
-                    .get(&signed.url)
-                    .send()
-                    .await?
-                    .error_for_status()?;
-                let mut body = std::pin::pin!(response.bytes_stream());
-                let mut decryptor = DecryptingWriter::new(header, key, output);
-                while let Some(chunk) = body.next().await {
-                    decryptor.write(&chunk?)?;
-                }
-                Ok(decryptor.finish()?)
-            }
-        },
-        |error| matches!(error, Error::Http(error) if error.is_retryable()),
-    )
-    .await
+            },
+            |error| matches!(error, Error::Http(error) if error.is_retryable()),
+            || Error::Http(http::Error::Cancelled),
+        )
+        .await
 }
 
 #[cfg(not(target_arch = "wasm32"))]
