@@ -1,32 +1,32 @@
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:ente_components/ente_components.dart';
+import 'package:ente_strings/ente_strings.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:photos/ui/viewer/photobook/deck.dart';
 import 'package:photos/ui/viewer/photobook/motion.dart';
+import 'package:photos/ui/viewer/photobook/page_renderer.dart';
 
-Offset _constrain(Offset offset, double zoom, double ratio) {
-  final x = (zoom * math.max(1, ratio) - 1) / 2;
-  final y = (zoom * math.max(1, 1 / ratio) - 1) / 2;
-  return Offset(offset.dx.clamp(-x, x), offset.dy.clamp(-y, y));
-}
-
-class CropScreen extends StatefulWidget {
-  const CropScreen({
+class InlineCrop extends StatefulWidget {
+  const InlineCrop({
     required this.loadImage,
     required this.slot,
-    required this.aspect,
+    required this.frame,
+    required this.edge,
+    required this.onDone,
     super.key,
   });
   final Future<ui.Image?> Function() loadImage;
   final Json slot;
-  final double aspect;
+  final Rect frame;
+  final double edge;
+  final Future<void> Function(Json) onDone;
   @override
-  State<CropScreen> createState() => _CropState();
+  State<InlineCrop> createState() => _CropState();
 }
 
-class _CropState extends State<CropScreen> with SingleTickerProviderStateMixin {
+class _CropState extends State<InlineCrop> with SingleTickerProviderStateMixin {
   ui.Image? image;
   late final turns = (widget.slot['rotation'] as int) ~/ 90;
   late final crop = widget.slot['crop'] as Json;
@@ -46,7 +46,7 @@ class _CropState extends State<CropScreen> with SingleTickerProviderStateMixin {
     return (turns.isOdd
             ? photo.height / photo.width
             : photo.width / photo.height) /
-        widget.aspect;
+        widget.frame.size.aspectRatio;
   }
 
   void _tick(Duration _) {
@@ -55,7 +55,7 @@ class _CropState extends State<CropScreen> with SingleTickerProviderStateMixin {
     );
     if (timing.idle) ticker.stop();
     final scale = (latest.$1 + (latest.$1 - previous.$1) * t).clamp(1.0, 4.0);
-    final shift = _constrain(
+    final shift = constrainCrop(
       latest.$2 + (latest.$2 - previous.$2) * t,
       scale,
       ratio,
@@ -92,106 +92,123 @@ class _CropState extends State<CropScreen> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final photo = image;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Crop and zoom'),
-        actions: [
-          TextButton(
-            onPressed: photo == null
-                ? null
-                : () => Navigator.pop(context, {
+    final s = context.strings;
+    final spread = widget.frame.width == 200;
+    final frame = spread
+        ? Rect.fromLTWH(0, 0, widget.edge, widget.edge / 2)
+        : scaledFrame(widget.frame, widget.edge);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: widget.edge,
+          height: spread ? frame.height : widget.edge,
+          child: Stack(
+            children: [
+              const Positioned.fill(child: ColoredBox(color: Colors.black26)),
+              Positioned.fromRect(
+                rect: frame,
+                child: photo == null
+                    ? Center(
+                        child: loading
+                            ? const CircularProgressIndicator()
+                            : ColoredBox(
+                                color: Colors.white,
+                                child: Text(
+                                  s.photobookPhotoError,
+                                  style: TextStyles.mini.copyWith(
+                                    color: textBaseLight,
+                                  ),
+                                ),
+                              ),
+                      )
+                    : _frame(photo, frame.size),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: Spacing.md),
+        Text(
+          s.photobookCropHint,
+          style: TextStyles.mini.copyWith(
+            color: context.componentColors.textLight,
+          ),
+        ),
+        const SizedBox(height: Spacing.sm),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Spacing.lg),
+          child: Row(
+            children: [
+              Expanded(
+                child: ButtonComponent(
+                  label: s.reset,
+                  variant: ButtonComponentVariant.secondary,
+                  onTap: () => setState(() {
+                    ticker.stop();
+                    zoom = 1;
+                    offset = Offset.zero;
+                  }),
+                ),
+              ),
+              const SizedBox(width: Spacing.md),
+              Expanded(
+                child: ButtonComponent(
+                  label: s.done,
+                  isDisabled: photo == null,
+                  shouldSurfaceExecutionStates: false,
+                  onTap: () => widget.onDone({
                     'zoom': zoom,
                     'x': offset.dx,
                     'y': offset.dy,
                   }),
-            child: const Text('Done'),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: Center(
-                child: photo == null
-                    ? (loading
-                          ? const CircularProgressIndicator()
-                          : const Text('Waiting for this photo'))
-                    : AspectRatio(
-                        aspectRatio: widget.aspect,
-                        child: LayoutBuilder(
-                          builder: (context, box) {
-                            final w = box.maxWidth, h = box.maxHeight;
-                            Offset relative(Offset v) =>
-                                Offset(v.dx / w - .5, v.dy / h - .5);
-                            return GestureDetector(
-                              onScaleStart: (details) {
-                                timing.start(details.sourceTimeStamp);
-                                previous = latest = (zoom, offset);
-                                initial = zoom;
-                                origin =
-                                    (relative(details.localFocalPoint) -
-                                        offset) /
-                                    zoom;
-                              },
-                              onScaleUpdate: (details) {
-                                timing.move(details.sourceTimeStamp);
-                                final scale = (initial * details.scale).clamp(
-                                  1.0,
-                                  4.0,
-                                );
-                                final shift =
-                                    relative(details.localFocalPoint) -
-                                    origin * scale;
-                                previous = latest;
-                                latest = (
-                                  scale,
-                                  _constrain(shift, scale, ratio),
-                                );
-                                if (!ticker.isActive) ticker.start();
-                              },
-                              onScaleEnd: (_) {
-                                ticker.stop();
-                                setState(() {
-                                  zoom = latest.$1;
-                                  offset = latest.$2;
-                                });
-                              },
-                              child: ClipRect(
-                                child: Transform.translate(
-                                  offset: Offset(offset.dx * w, offset.dy * h),
-                                  child: Transform.scale(
-                                    scale: zoom,
-                                    child: FittedBox(
-                                      fit: BoxFit.cover,
-                                      child: RotatedBox(
-                                        quarterTurns: turns,
-                                        child: RawImage(
-                                          image: photo,
-                                          filterQuality: FilterQuality.low,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      ),
+        ),
+      ],
+    );
+  }
+
+  Widget _frame(ui.Image photo, Size size) {
+    final w = size.width, h = size.height;
+    Offset relative(Offset v) => Offset(v.dx / w - .5, v.dy / h - .5);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onScaleStart: (details) {
+        timing.start(details.sourceTimeStamp);
+        previous = latest = (zoom, offset);
+        initial = zoom;
+        origin = (relative(details.localFocalPoint) - offset) / zoom;
+      },
+      onScaleUpdate: (details) {
+        timing.move(details.sourceTimeStamp);
+        final scale = (initial * details.scale).clamp(1.0, 4.0);
+        final shift = relative(details.localFocalPoint) - origin * scale;
+        previous = latest;
+        latest = (scale, constrainCrop(shift, scale, ratio));
+        if (!ticker.isActive) ticker.start();
+      },
+      onScaleEnd: (_) {
+        ticker.stop();
+        setState(() {
+          zoom = latest.$1;
+          offset = latest.$2;
+        });
+      },
+      child: ClipRect(
+        child: Transform.translate(
+          offset: Offset(offset.dx * w, offset.dy * h),
+          child: Transform.scale(
+            scale: zoom,
+            child: FittedBox(
+              fit: BoxFit.cover,
+              child: RotatedBox(
+                quarterTurns: turns,
+                child: RawImage(image: photo, filterQuality: FilterQuality.low),
               ),
             ),
-            Text(
-              '${zoom.toStringAsFixed(2)}×  ·  Pinch to zoom and drag to position',
-            ),
-            TextButton(
-              onPressed: () => setState(() {
-                zoom = 1;
-                offset = Offset.zero;
-              }),
-              child: const Text('Reset'),
-            ),
-          ],
+          ),
         ),
       ),
     );

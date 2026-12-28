@@ -388,7 +388,7 @@ fn trip_kind(trip: &Trip) -> MemoryKind {
 fn base_kind(base: &Base, places: &Places) -> MemoryKind {
     MemoryKind::Base(BaseMemory {
         location: base.location,
-        location_name: places.base_name(&base.members),
+        location_name: places.majority_city(&base.members),
         is_current: base.is_current,
     })
 }

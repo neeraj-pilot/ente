@@ -80,6 +80,28 @@ void main() {
     });
   }
 
+  test("a layout preview fits an existing pan to its new frame", () async {
+    final photo = await _panorama();
+    final recorder = ui.PictureRecorder();
+    drawBookPhoto(
+      ui.Canvas(recorder),
+      const ui.Rect.fromLTWH(0, 0, 200, 100),
+      {
+        "rotation": 0,
+        "crop": {"zoom": 1, "x": .5, "y": 0},
+      },
+      photo,
+      PhotoRender.layout,
+    );
+    final picture = recorder.endRecording();
+    final preview = await picture.toImage(200, 100);
+    picture.dispose();
+    photo.dispose();
+    addTearDown(preview.dispose);
+    expect(await _pixel(preview, 10, 50), _red);
+    expect(await _pixel(preview, 190, 50), _blue);
+  });
+
   test("a spread renders the two halves of the same crop", () async {
     final book = Document({
       "safe": 3,
@@ -130,7 +152,7 @@ void main() {
       Document cover(String text) => Document({
         "book": {
           "pages": [
-            {"top": text},
+            {"top": text, "slots": <Json>[]},
           ],
         },
         "focus": 0,
@@ -140,7 +162,11 @@ void main() {
       deck.accept(cover("Revised"));
       deck.first.complete(await _panorama());
       await pumpEventQueue();
-      expect(deck.requests, ["First", "Revised"]);
+      expect(deck.requests, [
+        ("First", 768),
+        ("Revised", 768),
+        ("Revised", 144),
+      ]);
       expect(deck.pages, isEmpty);
     },
   );
@@ -148,11 +174,11 @@ void main() {
 
 class _TestDeck extends Deck {
   final first = Completer<ui.Image?>();
-  final requests = <String>[];
+  final requests = <(String, int)>[];
 
   @override
   Future<ui.Image?> render(int page, int size) async {
-    requests.add(doc.pages[page]["top"] as String);
+    requests.add((doc.pages[page]["top"] as String, size));
     if (!first.isCompleted) return first.future;
     return null;
   }

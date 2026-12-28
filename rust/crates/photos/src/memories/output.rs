@@ -164,6 +164,20 @@ pub enum TripName {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct TripBook {
+    pub location: Coordinate,
+    pub name: Option<TripName>,
+    pub year: i32,
+    pub key: String,
+    pub first_local_time: i64,
+    pub last_local_time: i64,
+    pub cover_id: i64,
+    pub yours: Vec<i64>,
+    pub with_you: Vec<i64>,
+    pub might_belong: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct BaseMemory {
     pub location: Coordinate,
     pub location_name: Option<String>,

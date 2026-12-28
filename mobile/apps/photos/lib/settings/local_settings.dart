@@ -97,6 +97,7 @@ class LocalSettings {
   static const _albumSlideshowBlurredBackgroundKey =
       "album_slideshow.blurred_background";
   static const _albumSlideshowRandomOrderKey = "album_slideshow.random_order";
+  static const _photobookCountryKey = "ls.photobook_country";
   static const _photobookOpenedKey = "ls.photobook_opened";
   static const onGuestViewKey = "on_guest_view";
   static const _hasConfiguredLinksInAppPermissionKey =
@@ -175,6 +176,11 @@ class LocalSettings {
   }
 
   LocalSettings(this._prefs);
+
+  String? get photobookCountry => _prefs.getString(_photobookCountryKey);
+
+  Future<void> setPhotobookCountry(String country) =>
+      _prefs.setString(_photobookCountryKey, country);
 
   bool get hasOpenedPhotobook => _prefs.getBool(_photobookOpenedKey) ?? false;
 

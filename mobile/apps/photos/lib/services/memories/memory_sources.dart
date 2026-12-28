@@ -29,10 +29,9 @@ Future<Map<int, EnteFile>> getFilesAndMapForMemories({
           uploadRows.sorted(_galleryOrder),
           DBFilterOptions(dedupeUploadID: true),
         );
-  final skippedCollectionIDs = {
-    ...CollectionsService.instance.archivedOrHiddenCollectionIds(),
-    if (excludeScreenshots) ..._screenshotCollectionIDs(),
-  };
+  final skippedCollectionIDs = excludedMemoryCollections(
+    excludeScreenshots: excludeScreenshots,
+  );
   final screenshotFolders = excludeScreenshots
       ? _screenshotNames(sourceFiles.map((file) => file.deviceFolder))
       : const <String>{};
@@ -130,17 +129,14 @@ Set<String> _screenshotNames(Iterable<String?> names) => {
     if (rust.isScreenshotName(name: name)) name,
 };
 
-Set<int> _screenshotCollectionIDs() {
-  if (isLocalGalleryMode) {
-    return <int>{};
-  }
-  return {
+Set<int> excludedMemoryCollections({required bool excludeScreenshots}) => {
+  ...CollectionsService.instance.archivedOrHiddenCollectionIds(),
+  if (excludeScreenshots && !isLocalGalleryMode)
     for (final collection in CollectionsService.instance.getCollectionsForUI(
       includedShared: true,
     ))
       if (rust.isScreenshotName(name: collection.displayName)) collection.id,
-  };
-}
+};
 
 Future<Set<int>> getCollectionIDsToExclude() async {
   if (isLocalGalleryMode) {

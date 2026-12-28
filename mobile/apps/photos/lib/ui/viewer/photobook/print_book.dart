@@ -1,455 +1,775 @@
-import "dart:async";
-import "dart:ffi" show Pointer, Uint8, Uint8Pointer;
-import "dart:io";
-import "dart:typed_data";
-import "dart:ui" as ui;
-
+import "package:ente_components/ente_components.dart";
+import "package:ente_components/hugeicons.dart";
+import "package:ente_strings/ente_strings.dart";
 import "package:material_ui/material_ui.dart";
-import "package:photos/core/configuration.dart";
-import "package:photos/service_locator.dart";
-import "package:photos/services/wake_lock_service.dart";
 import "package:photos/src/rust/api/photobook_api.dart";
-import "package:photos/ui/viewer/photobook/album_deck.dart";
-import "package:photos/ui/viewer/photobook/page_renderer.dart";
+import "package:photos/ui/viewer/photobook/book_order.dart";
+import "package:photos/ui/viewer/photobook/editor_controls.dart";
+import "package:photos/ui/viewer/photobook/page_image.dart";
 import "package:photos/utils/share_util.dart" show shareButtonRect;
-import "package:share_plus/share_plus.dart";
-import "package:url_launcher/url_launcher.dart";
 
-const _countries = {
-  "AU": "Australia",
-  "AT": "Austria",
-  "BE": "Belgium",
-  "CA": "Canada",
-  "CZ": "Czechia",
-  "DK": "Denmark",
-  "FI": "Finland",
-  "FR": "France",
-  "DE": "Germany",
-  "HK": "Hong Kong",
-  "IE": "Ireland",
-  "IL": "Israel",
-  "IT": "Italy",
-  "JP": "Japan",
-  "MY": "Malaysia",
-  "NL": "Netherlands",
-  "NZ": "New Zealand",
-  "NO": "Norway",
-  "PL": "Poland",
-  "PT": "Portugal",
-  "SG": "Singapore",
-  "ES": "Spain",
-  "SE": "Sweden",
-  "CH": "Switzerland",
-  "GB": "United Kingdom",
-  "US": "United States",
-};
-
-class PrintBook extends StatefulWidget {
-  const PrintBook({required this.deck, required this.order, super.key});
-
-  final AlbumDeck deck;
-  final bool order;
-
-  @override
-  State<PrintBook> createState() => _PrintBookState();
+Future<bool> confirmStop(BuildContext context, BookOrder order) async {
+  final s = context.strings;
+  ModalRoute<Object?>? prompt;
+  order.dismissLeavePrompt = () async {
+    if (prompt == null) await WidgetsBinding.instance.endOfFrame;
+    final route = prompt;
+    if (route != null && route.isCurrent) route.navigator!.pop();
+    await route?.completed;
+  };
+  final leave = await showBottomSheetComponent<bool>(
+    context: context,
+    builder: (ctx) {
+      prompt = ModalRoute.of(ctx);
+      return BottomSheetComponent(
+        title: s.photobookLeaveTitle,
+        closeTooltip: s.close,
+        message: s.photobookLeavePrompt,
+        actions: [
+          ButtonComponent(
+            label: s.photobookStay,
+            onTap: () => Navigator.pop(ctx, false),
+          ),
+          ButtonComponent(
+            label: s.photobookLeave,
+            variant: ButtonComponentVariant.critical,
+            onTap: () => Navigator.pop(ctx, true),
+          ),
+        ],
+      );
+    },
+  );
+  if (leave == true) order.cancel();
+  await prompt?.completed;
+  order.dismissLeavePrompt = null;
+  return leave == true;
 }
 
-class _PrintBookState extends State<PrintBook> {
-  final _user = Configuration.instance.getUserID();
-  late final _book = widget.deck.doc;
-  late final _blanks = [
-    for (var i = 1; i < _book.pages.length - 1; i++)
-      if (_book.slots(i).isEmpty &&
-          (_book.pages[i]["center"] as String).trim().isEmpty)
-        i,
-  ];
-  late final _cover = widget.deck.tile(0);
-  late String? _country =
-      _countries.containsKey(ui.PlatformDispatcher.instance.locale.countryCode)
-      ? ui.PlatformDispatcher.instance.locale.countryCode
-      : null;
-  Directory? _folder;
-  File get _pdf => File("${_folder!.path}/photobook.pdf");
-  PhotobookPrint? _job;
-  PhotobookInterrupt? _interrupt;
-  bool _uploadStarted = false;
-  bool _available = false;
-  bool _ready = false;
-  bool _uploaded = false;
-  Uri? _checkout;
-  String? _error;
-  String? _status;
-  double? _progress;
-  bool _cancelled = false;
-  bool get _busy => _status != null;
+String? _jobLabel(BookOrder order, StringsLocalizations s) {
+  if (!order.showJob) return null;
+  return switch (order.stage) {
+    PrintStage.preparing => s.photobookPageProgress(
+      page: order.page,
+      count: order.book.pages.length,
+    ),
+    PrintStage.uploading => s.photobookProgress(percent: order.percent),
+    PrintStage.opening ||
+    PrintStage.sharing => s.photobookProgress(percent: 100),
+    PrintStage.pdfReady => s.photobookPdfReadyChip,
+    PrintStage.paymentReady => s.photobookPaymentReady,
+    PrintStage.failed => order.pdfFailed ? s.photobookPdfFailed : s.failed,
+    PrintStage.review || PrintStage.opened => null,
+  };
+}
 
-  void _stop() {
-    _cancelled = true;
-    _interrupt?.stop();
+Future<PrintTarget?> showPrintBook(
+  BuildContext context,
+  BookOrder order,
+) async {
+  order.sheetOpen = true;
+  try {
+    return await showBottomSheetComponent<PrintTarget>(
+      context: context,
+      builder: (_) => PrintBook(order),
+    );
+  } finally {
+    order.sheetOpen = false;
   }
+}
+
+class OrderBar extends StatelessWidget {
+  const OrderBar(this.order, this.onTap, {this.rail = false, super.key});
+
+  final BookOrder order;
+  final VoidCallback? onTap;
+  final bool rail;
+
+  double get buttonWidth =>
+      order.hasUnseenResult && order.stage == PrintStage.paymentReady
+      ? 148
+      : 112;
 
   @override
-  void dispose() {
-    _stop();
-    if (!_busy) unawaited(_cleanUp());
-    super.dispose();
-  }
-
-  Future<void> _cleanUp() async {
-    final job = _job;
-    _job = null;
-    _interrupt?.dispose();
-    _interrupt = null;
-    try {
-      await job?.cancel();
-    } finally {
-      job?.dispose();
-      if (_folder case final folder?) {
-        try {
-          await folder.delete(recursive: true);
-        } on FileSystemException {
-          // Photos also clears its temporary directory at startup and logout.
-        }
-        _folder = null;
-      }
-    }
-  }
-
-  void _checkActive() {
-    if (_cancelled || !mounted || Configuration.instance.getUserID() != _user) {
-      throw const _Stopped();
-    }
-  }
-
-  void _update(String message, [double? progress]) {
-    _checkActive();
-    setState(() {
-      _status = message;
-      _progress = progress;
-    });
-  }
-
-  Future<Uint8List> _renderPage(int index, int edge) async {
-    final count = _book.pages.length;
-    _update("Creating page ${index + 1} of $count", index / count);
-    final image = await renderBookPage(_book, index, edge, (id, target) {
-      _checkActive();
-      return widget.deck.printImage(id, target);
-    }, forPrint: true);
-    try {
-      _checkActive();
-      final bytes = await image.toByteData(
-        format: ui.ImageByteFormat.rawStraightRgba,
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: order,
+    builder: (context, _) {
+      final colors = context.componentColors;
+      final s = context.strings;
+      final count = order.book.pages.length;
+      final price = Column(
+        crossAxisAlignment: rail
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            rail ? order.amount : s.photobookPrice(amount: order.amount),
+            style: TextStyles.large.copyWith(color: colors.textBase),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            rail
+                ? s.photobookDeliveryDetails(count: count)
+                : s.photobookPrintDetails(count: count),
+            textAlign: rail ? TextAlign.center : TextAlign.start,
+            style: TextStyles.mini.copyWith(color: colors.textLight),
+          ),
+        ],
       );
-      if (bytes == null) throw PrintError.encoding;
-      return Uint8List.sublistView(bytes);
-    } finally {
-      image.dispose();
-    }
-  }
-
-  Future<void> _addPage(PhotobookPrint job, int index, Uint8List rgba) async {
-    _checkActive();
-    final (page, address) = allocatePhotobookPage(length: rgba.length);
-    try {
-      // The address is valid only until addPage takes ownership of the buffer.
-      Pointer<Uint8>.fromAddress(
-        address,
-      ).asTypedList(rgba.length).setAll(0, rgba);
-      await job.addPage(index: index, page: page);
-    } finally {
-      page.dispose();
-    }
-  }
-
-  Future<void> _generate(PhotobookPrint job) async {
-    _update("Preparing print PDF…");
-    final edge = await job.startPdf();
-    try {
-      await renderPrintPages(
-        count: _book.pages.length,
-        render: (i) => _renderPage(i, edge),
-        encode: (i, rgba) => _addPage(job, i, rgba),
+      final button = ButtonComponent(
+        label: _jobLabel(order, s) ?? s.photobookOrder,
+        onTap: onTap,
+        isDisabled: onTap == null,
+        shouldSurfaceExecutionStates: false,
       );
-    } on MissingOriginal catch (error) {
-      _error =
-          "Couldn’t load an original on ${_book.label(error.page).toLowerCase()}. Check your connection or remove the photo in the editor.";
-      return;
-    }
-    _checkActive();
-    _ready = true;
-  }
-
-  Future<void> _order(PhotobookPrint job) async {
-    if (!_uploaded) _update("Uploading book…", 0);
-    while (!_uploaded) {
-      _checkActive();
-      _uploadStarted = true;
-      final percent = await job.uploadNext();
-      _uploaded = percent == 100;
-      _update("Uploading book · $percent%", percent / 100);
-    }
-    _update("Opening checkout…");
-    _checkout ??= Uri.parse(await job.checkout());
-    _checkActive();
-    if (!mounted ||
-        ModalRoute.of(context)?.isCurrent != true ||
-        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
-      return;
-    }
-    if (!await launchUrl(_checkout!, mode: LaunchMode.externalApplication)) {
-      _error = "Couldn’t open your browser. Try again.";
-    }
-  }
-
-  Future<void> _share() async {
-    _update("Sharing PDF…");
-    final result = await SharePlus.instance.share(
-      ShareParams(
-        files: [XFile(_pdf.path, mimeType: "application/pdf")],
-        sharePositionOrigin: shareButtonRect(context, null),
-      ),
-    );
-    if (result.status == ShareResultStatus.unavailable) {
-      _error = "Sharing is unavailable on this device.";
-    }
-  }
-
-  Future<void> _run() async {
-    if (_busy) return;
-    _error = null;
-    _cancelled = false;
-    final checking = widget.order && !_available;
-    final keepAwake = !checking && !_uploaded && (widget.order || !_ready);
-    if (keepAwake) {
-      wakeLockService.updateWakeLock(
-        enable: true,
-        wakeLockFor: WakeLockFor.photobook,
-      );
-    }
-    try {
-      _update(checking ? "Checking delivery…" : "Preparing book…");
-      _folder ??= await Directory(
-        Configuration.instance.getTempDirectory(),
-      ).createTemp("book-");
-      _checkActive();
-      final job = _job ??= await widget.deck.printJob(_pdf.path);
-      _checkActive();
-      _interrupt ??= job.interrupt();
-      if (checking) {
-        _available = await job.checkDelivery(country: _country!);
-        if (!_available) {
-          _error =
-              "Standard delivery isn’t available here. Choose another country.";
-        }
-      } else if (widget.order) {
-        if (!_ready) await _generate(job);
-        if (_ready) await _order(job);
-      } else if (_ready) {
-        await _share();
-      } else {
-        await _generate(job);
-      }
-    } on _Stopped {
-      _cancelled = true;
-    } on PrintError catch (error) {
-      if (error == PrintError.expired) _uploaded = false;
-      if (!_uploaded && error != PrintError.network) _uploadStarted = false;
-      _error = switch (error) {
-        PrintError.cancelled => null,
-        PrintError.invalidBook => "Place at least one photo in the book.",
-        PrintError.invalidTitle =>
-          "Check your spine title and remove any emoji.",
-        PrintError.network =>
-          "Can’t reach the order service. Check your connection and retry.",
-        PrintError.busy =>
-          "Checkout is still being prepared. Try again shortly.",
-        PrintError.expired => "Your upload expired. Upload again to continue.",
-        PrintError.storage => "Check the free space on your device and retry.",
-        PrintError.encoding => "Couldn’t process this page for print.",
-        PrintError.tooLarge => "This PDF exceeds the 2 GiB order limit.",
-        PrintError.rejected =>
-          "The order service couldn’t accept this book. Try again.",
-      };
-    } on FileSystemException {
-      _error = "Check the free space on your device and retry.";
-    } catch (_) {
-      _error = "Couldn’t finish that step. Try again.";
-    } finally {
-      if (keepAwake) {
-        wakeLockService.updateWakeLock(
-          enable: false,
-          wakeLockFor: WakeLockFor.photobook,
+      if (rail) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            price,
+            const SizedBox(height: Spacing.sm),
+            button,
+          ],
         );
       }
-      if (!mounted || (_cancelled && !_uploaded) || (!checking && !_ready)) {
-        await _cleanUp();
-        _ready = _available = _uploadStarted = _uploaded = false;
-        _checkout = null;
-      }
-      if (mounted) {
-        setState(() {
-          if (_cancelled) _error = null;
-          _status = null;
-          _progress = null;
+      return EditorBar(
+        bottom: true,
+        child: Row(
+          children: [
+            Expanded(child: price),
+            const SizedBox(width: Spacing.sm),
+            SizedBox(width: buttonWidth, child: button),
+          ],
+        ),
+      );
+    },
+  );
+}
+
+class PrintBook extends StatelessWidget {
+  const PrintBook(this.order, {super.key});
+  final BookOrder order;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: order,
+    builder: (context, _) {
+      final s = context.strings;
+      final review = order.stage == PrintStage.review;
+      if (order.hasUnseenResult && ModalRoute.isCurrentOf(context) == true) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (context.mounted) order.markResultSeen();
         });
       }
-    }
-  }
+      return BottomSheetComponent(
+        title: order.exporting
+            ? s.photobookExportPdf
+            : order.running && order.stage != PrintStage.sharing
+            ? s.photobookPreparing
+            : s.photobookOrderTitle,
+        padding: const EdgeInsets.all(Spacing.lg),
+        closeTooltip: s.close,
+        onClose: order.exporting && !order.running ? order.reset : null,
+        isScrollable: true,
+        shrinkWrap: true,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        content: review ? _Review(order) : _Preparation(order),
+      );
+    },
+  );
+}
+
+class _Cover extends StatelessWidget {
+  const _Cover(this.order, this.size);
+  final BookOrder order;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: size,
+    height: size,
+    decoration: const BoxDecoration(
+      color: Colors.white,
+      boxShadow: Shadows.soft,
+    ),
+    child: PageImage(order.deck, 0),
+  );
+}
+
+class _Spine extends StatelessWidget {
+  const _Spine(this.title);
+  final String title;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final order = widget.order;
-    final price = _book.data["price"];
-    final action = switch (order) {
-      false when !_ready => "Create PDF",
-      false => "Share PDF",
-      true when !_available => "Check delivery",
-      true when _checkout != null => "Reopen checkout",
-      true when _uploaded => "Continue to checkout",
-      true when _uploadStarted => "Resume upload",
-      true => "Upload & continue to checkout",
-    };
-    return PopScope<void>(
-      canPop: !_busy,
-      onPopInvokedWithResult: (popped, _) {
-        if (!popped && _busy) setState(_stop);
+    final s = context.strings;
+    final style = TextStyles.mini.copyWith(
+      color: context.componentColors.textLight,
+    );
+    final label = title.isEmpty
+        ? s.photobookBlankSpine
+        : s.photobookSpine(title: title);
+    return LayoutBuilder(
+      builder: (context, box) {
+        final painter = TextPainter(
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 1,
+        );
+        bool fits(String line) {
+          painter.text = TextSpan(text: line, style: style);
+          painter.layout();
+          return painter.width <= box.maxWidth;
+        }
+
+        var line = label;
+        if (title.isNotEmpty && !fits(label)) {
+          final chars = title.characters;
+          int low = 0, high = chars.length;
+          while (low < high) {
+            final n = (low + high) ~/ 2;
+            final candidate = s.photobookSpine(
+              title: "${chars.take((n + 1) ~/ 2)}…${chars.takeLast(n ~/ 2)}",
+            );
+            if (fits(candidate)) {
+              line = candidate;
+              low = n + 1;
+            } else {
+              high = n;
+            }
+          }
+        }
+        painter.dispose();
+        return Text(line, semanticsLabel: label, maxLines: 1, style: style);
       },
-      child: Scaffold(
-        appBar: AppBar(title: Text(order ? "Order book" : "Export PDF")),
-        body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
-            children: [
-              Center(
-                child: Container(
-                  width: 156,
-                  height: 156,
-                  decoration: const BoxDecoration(
-                    color: Colors.white,
-                    boxShadow: [
-                      BoxShadow(
-                        color: Color(0x26000000),
-                        blurRadius: 14,
-                        offset: Offset(0, 6),
-                      ),
-                    ],
-                  ),
-                  child: ValueListenableBuilder(
-                    valueListenable: _cover,
-                    builder: (_, image, _) => RawImage(image: image),
+    );
+  }
+}
+
+class _Review extends StatelessWidget {
+  const _Review(this.order);
+  final BookOrder order;
+
+  Widget _message(
+    BuildContext context,
+    String label, {
+    String? detail,
+    bool retry = false,
+  }) {
+    final colors = context.componentColors;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: TextStyles.bodyBold.copyWith(color: colors.textBase),
+        ),
+        if (detail != null) ...[
+          const SizedBox(height: Spacing.xs),
+          Text(
+            detail,
+            style: TextStyles.mini.copyWith(color: colors.textLight),
+          ),
+        ],
+        if (retry)
+          TextButton(
+            style: TextButton.styleFrom(
+              padding: EdgeInsets.zero,
+              alignment: AlignmentDirectional.centerStart,
+              minimumSize: const Size(64, 40),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: order.checkDelivery,
+            child: Text(context.strings.retry),
+          ),
+      ],
+    );
+  }
+
+  Widget _row(
+    BuildContext context,
+    Widget content, {
+    PrintTarget? target,
+    Widget? trailing,
+  }) {
+    final colors = context.componentColors;
+    final fine = trailing == null
+        ? target == null
+        : order.delivery == Delivery.available;
+    return InkWell(
+      onTap: target == null ? null : () => Navigator.pop(context, target),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: Spacing.lg,
+          vertical: Spacing.md,
+        ),
+        child: Row(
+          children: [
+            if (order.delivery == Delivery.checking && trailing != null)
+              const SizedBox.square(
+                dimension: 24,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            else
+              Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: fine
+                      ? colors.green.withValues(alpha: .13)
+                      : colors.fillDark,
+                ),
+                child: Center(
+                  child: HugeIcon(
+                    icon: fine
+                        ? HugeIcons.strokeRoundedTick02
+                        : HugeIcons.strokeRoundedAlertCircle,
+                    size: 15,
+                    color: fine ? colors.green : colors.textLight,
                   ),
                 ),
               ),
-              const SizedBox(height: 24),
-              Text(
-                "Layflat · 21 × 21 cm",
-                style: theme.textTheme.titleLarge,
-                textAlign: TextAlign.center,
+            const SizedBox(width: Spacing.md),
+            Expanded(child: content),
+            if (target != null)
+              HugeIcon(
+                icon: HugeIcons.strokeRoundedArrowRight01,
+                size: 18,
+                color: colors.textLight,
               ),
-              const SizedBox(height: 6),
-              Text(
-                "${_book.pages.length} pages including covers · 190 gsm gloss",
-                textAlign: TextAlign.center,
-              ),
-              if (_blanks.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _blanks.length == 1
-                      ? "Page ${_blanks.first} will print blank."
-                      : "${_blanks.length} interior pages will print blank.",
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
-              ],
-              if (order) ...[
-                const SizedBox(height: 8),
-                Text(
-                  "USD $price or EUR $price, based on your region",
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 24),
-                Text("Spine title", style: theme.textTheme.labelLarge),
-                Text(_book.title.isEmpty ? "Blank spine" : _book.title),
-                const SizedBox(height: 20),
-                DropdownButtonFormField<String>(
-                  initialValue: _country,
-                  isExpanded: true,
-                  decoration: const InputDecoration(
-                    labelText: "Delivery country or region",
-                    border: OutlineInputBorder(),
-                  ),
-                  items: [
-                    for (final country in _countries.entries)
-                      DropdownMenuItem(
-                        value: country.key,
-                        child: Text(country.value),
-                      ),
-                  ],
-                  onChanged: _busy || _uploadStarted
-                      ? null
-                      : (value) => setState(() {
-                          _country = value;
-                          _available = false;
-                          _error = null;
-                        }),
-                ),
-                const SizedBox(height: 16),
-                if (_available)
-                  Text(
-                    "Free standard shipping is available.",
-                    style: TextStyle(
-                      color: theme.colorScheme.primary,
-                      fontWeight: FontWeight.w600,
+            if (trailing != null) ...[
+              const SizedBox(width: Spacing.sm),
+              trailing,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _chooseCountry(BuildContext context) async {
+    final s = context.strings;
+    final countries = [
+      for (final code in deliveryCountries)
+        (code: code, name: s.photobookDeliveryCountry(code: code)),
+    ]..sort((a, b) => a.name.compareTo(b.name));
+    final selected = await showBottomSheetComponent<String>(
+      context: context,
+      builder: (ctx) => BottomSheetComponent(
+        title: s.photobookSelectCountry,
+        closeTooltip: s.close,
+        content: Flexible(
+          child: SizedBox(
+            height: MediaQuery.sizeOf(ctx).height * .6,
+            child: SingleChildScrollView(
+              child: MenuGroupComponent(
+                items: [
+                  for (final country in countries)
+                    MenuComponent(
+                      title: country.name,
+                      trailing: order.country == country.code
+                          ? HugeIcon(
+                              icon: HugeIcons.strokeRoundedTick02,
+                              color: ctx.componentColors.green,
+                            )
+                          : null,
+                      onTap: () => Navigator.pop(ctx, country.code),
                     ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (selected != null && context.mounted) order.chooseCountry(selected);
+  }
+
+  Widget _delivery(BuildContext context) {
+    final colors = context.componentColors;
+    final s = context.strings;
+    final country = s.photobookDeliveryCountry(code: order.country ?? "");
+    return _row(
+      context,
+      ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 80),
+        child: IndexedStack(
+          alignment: AlignmentDirectional.centerStart,
+          index: order.delivery.index,
+          children: [
+            for (final state in Delivery.values)
+              switch (state) {
+                Delivery.choose => _message(context, s.photobookSelectCountry),
+                Delivery.checking => _message(
+                  context,
+                  s.photobookDeliveryCheck,
+                ),
+                Delivery.available => _message(
+                  context,
+                  s.photobookDeliver(
+                    code: order.country ?? "",
+                    country: country,
                   ),
-                const SizedBox(height: 8),
-                Text(
-                  _checkout != null
-                      ? "Finish payment in your browser. Check your email for order confirmation."
-                      : _available
-                      ? "Continuing uploads the print PDF and spine title to Ente. Enter your address and pay on Shopify. Prodigi prints your book after payment."
-                      : "We’ll check shipping using your country and book format. Your photos stay on this device during this check.",
+                  detail: s.photobookDeliveryTime,
                 ),
-              ] else ...[
-                const SizedBox(height: 24),
-                Text(
-                  _ready
-                      ? "Your print PDF is ready. Share a copy before leaving this screen."
-                      : "Creates a 300 dpi CMYK PDF from your original photos. The spine title is sent separately when you order.",
+                Delivery.unavailable => _message(
+                  context,
+                  s.photobookNoDelivery,
                 ),
-              ],
-              const SizedBox(height: 24),
-              if (_error case final message?) ...[
-                Text(message, style: TextStyle(color: theme.colorScheme.error)),
-                const SizedBox(height: 12),
-              ],
-              if (_busy) ...[
-                LinearProgressIndicator(value: _progress),
-                const SizedBox(height: 12),
-                Text(
-                  _cancelled ? "Stopping…" : _status!,
-                  textAlign: TextAlign.center,
+                Delivery.failed => _message(
+                  context,
+                  order.error == PrintError.invalidBook ||
+                          order.error == PrintError.invalidTitle
+                      ? _failure(order, s)
+                      : s.photobookCheckFailed,
+                  retry: true,
                 ),
-                if (order || !_ready)
-                  TextButton(
-                    onPressed: _cancelled ? null : () => setState(_stop),
-                    child: const Text("Cancel"),
-                  ),
-              ] else
-                FilledButton(
-                  onPressed: order && _country == null ? null : _run,
-                  child: Text(action, textAlign: TextAlign.center),
+              },
+          ],
+        ),
+      ),
+      trailing: InkWell(
+        borderRadius: BorderRadius.circular(Radii.md),
+        onTap: () => _chooseCountry(context),
+        child: Container(
+          constraints: BoxConstraints(
+            maxWidth: MediaQuery.sizeOf(context).width * .34,
+          ),
+          padding: const EdgeInsets.all(Spacing.sm),
+          decoration: BoxDecoration(
+            color: colors.fillDark,
+            borderRadius: BorderRadius.circular(Radii.md),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  country,
+                  style: TextStyles.mini.copyWith(color: colors.textBase),
                 ),
+              ),
+              const SizedBox(width: Spacing.xs),
+              const HugeIcon(
+                icon: HugeIcons.strokeRoundedArrowDown01,
+                size: 16,
+              ),
             ],
           ),
         ),
       ),
     );
   }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.strings;
+    final colors = context.componentColors;
+    final book = order.book;
+    String paymentHint(Delivery state) => switch (state) {
+      Delivery.choose => s.photobookChooseDelivery,
+      Delivery.checking => s.photobookDeliveryCheck,
+      Delivery.failed => s.photobookRetryDelivery,
+      Delivery.unavailable => s.photobookNoDelivery,
+      Delivery.available =>
+        order.missing.isEmpty
+            ? s.photobookOnlyBook
+            : s.photobookMissingOriginal,
+    };
+    final rows = [
+      if (order.empty.isNotEmpty)
+        _row(
+          context,
+          _message(context, s.photobookEmptyPages(count: order.empty.length)),
+          target: (page: order.empty.first, slot: null),
+        ),
+      if (order.soft.isNotEmpty)
+        _row(
+          context,
+          _message(context, s.photobookSoftPhotos(count: order.soft.length)),
+          target: order.soft.first,
+        ),
+      if (order.missing.isNotEmpty)
+        _row(
+          context,
+          _message(
+            context,
+            s.photobookNoOriginals(count: order.missing.length),
+          ),
+          target: order.missing.first,
+        ),
+    ];
+    if (rows.isEmpty) {
+      rows.add(
+        _row(
+          context,
+          _message(context, s.photobookReady, detail: s.photobookReadyDetails),
+        ),
+      );
+    }
+    rows.add(_delivery(context));
+    Widget card(Widget child) => Material(
+      color: colors.fillLight,
+      borderRadius: Radii.buttonBorder,
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        card(
+          Container(
+            constraints: const BoxConstraints(minHeight: 64 + 2 * Spacing.md),
+            padding: const EdgeInsets.symmetric(
+              horizontal: Spacing.lg,
+              vertical: 6,
+            ),
+            child: Row(
+              children: [
+                _Cover(order, 64),
+                const SizedBox(width: Spacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        book.title.isEmpty ? s.photobookUntitled : book.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyles.bodyBold.copyWith(
+                          color: colors.textBase,
+                        ),
+                      ),
+                      const SizedBox(height: Spacing.xs),
+                      FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          s.photobookSummary(count: book.pages.length),
+                          style: TextStyles.mini.copyWith(
+                            color: colors.textLight,
+                          ),
+                        ),
+                      ),
+                      _Spine(book.title),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: Spacing.md),
+        card(
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (i, row) in rows.indexed) ...[
+                if (i > 0) Divider(height: 1, color: colors.strokeFaint),
+                row,
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: Spacing.xl),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                s.photobookTotal,
+                style: TextStyles.body.copyWith(color: colors.textLight),
+              ),
+            ),
+            Text(
+              order.amount,
+              style: TextStyles.h1.copyWith(color: colors.textBase),
+            ),
+          ],
+        ),
+        const SizedBox(height: Spacing.lg),
+        ButtonComponent(
+          label: s.photobookContinue,
+          onTap: order.run,
+          isDisabled: !order.canOrder,
+          shouldSurfaceExecutionStates: false,
+        ),
+        const SizedBox(height: Spacing.md),
+        IndexedStack(
+          alignment: Alignment.center,
+          index: order.delivery.index,
+          children: [
+            for (final state in Delivery.values)
+              Text(
+                paymentHint(state),
+                textAlign: TextAlign.center,
+                style: TextStyles.mini.copyWith(color: colors.textLight),
+              ),
+          ],
+        ),
+        TextButton(
+          onPressed: () => order.share(shareButtonRect(context, null)),
+          child: Text(
+            s.photobookShareInstead,
+            style: TextStyles.mini.copyWith(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? colors.green
+                  : colors.greenDark,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-class _Stopped implements Exception {
-  const _Stopped();
+String _failure(BookOrder order, StringsLocalizations s) {
+  if (order.unavailable case final target?) {
+    return s.photobookOriginalError(page: order.book.label(target.page, s));
+  }
+  return switch (order.error) {
+    PrintError.invalidBook => s.photobookInvalidBook,
+    PrintError.invalidTitle => s.photobookInvalidTitle,
+    PrintError.network => s.photobookNetworkError,
+    PrintError.busy => s.photobookBusyError,
+    PrintError.expired => s.photobookExpired,
+    PrintError.storage => s.photobookStorageError,
+    PrintError.encoding => s.photobookEncodingError,
+    PrintError.tooLarge => s.photobookTooLarge,
+    PrintError.rejected => s.photobookRejected,
+    null when order.sharingFailed => s.photobookShareError,
+    null when order.openingFailed => s.photobookBrowserError,
+    null => s.photobookFailed,
+    PrintError.cancelled => s.photobookStopping,
+  };
+}
+
+class _Preparation extends StatelessWidget {
+  const _Preparation(this.order);
+  final BookOrder order;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.componentColors;
+    final s = context.strings;
+    final status = order.cancelling
+        ? s.photobookStopping
+        : switch (order.stage) {
+            PrintStage.preparing => s.photobookPreparingPage(
+              page: order.page,
+              count: order.book.pages.length,
+            ),
+            PrintStage.uploading => s.photobookUploading(
+              percent: order.percent,
+            ),
+            PrintStage.opening => s.photobookOpening,
+            PrintStage.paymentReady => s.photobookPaymentReady,
+            PrintStage.opened => s.photobookPaymentOpened,
+            PrintStage.sharing => s.photobookSharing,
+            PrintStage.pdfReady => s.photobookPdfReady,
+            PrintStage.failed => _failure(order, s),
+            PrintStage.review => s.photobookOrderTitle,
+          };
+    final hint = order.exporting
+        ? s.photobookPdfHint
+        : order.stage == PrintStage.preparing
+        ? s.photobookPreparingHint
+        : s.photobookUploadHint;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: SizedBox.square(
+            dimension: 144,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                if (order.running)
+                  Positioned.fill(
+                    child: CircularProgressIndicator(
+                      value: order.progress,
+                      strokeCap: StrokeCap.round,
+                      color: colors.green,
+                      backgroundColor: colors.strokeDark,
+                    ),
+                  ),
+                _Cover(order, 104),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: Spacing.xl),
+        Text(
+          status,
+          textAlign: TextAlign.center,
+          style: TextStyles.large.copyWith(color: colors.textBase),
+        ),
+        if (order.running &&
+            (order.exporting || order.stage != PrintStage.sharing)) ...[
+          const SizedBox(height: Spacing.xs),
+          Text(
+            hint,
+            textAlign: TextAlign.center,
+            style: TextStyles.mini.copyWith(color: colors.textLight),
+          ),
+        ],
+        const SizedBox(height: Spacing.xl),
+        if (order.running)
+          ButtonComponent(
+            label: s.cancel,
+            variant: ButtonComponentVariant.secondary,
+            isDisabled: order.cancelling,
+            onTap: () {
+              order.cancel();
+              Navigator.pop(context);
+            },
+          )
+        else ...[
+          if (order.unavailable case final target?) ...[
+            ButtonComponent(
+              label: s.photobookGoPage(page: order.book.label(target.page, s)),
+              onTap: () => Navigator.pop(context, target),
+            ),
+            const SizedBox(height: Spacing.sm),
+          ],
+          ButtonComponent(
+            label: switch (order.stage) {
+              PrintStage.paymentReady => s.photobookOpenPayment,
+              PrintStage.opened => s.photobookReopen,
+              PrintStage.pdfReady => s.photobookSharePdf,
+              _ => order.resumable ? s.photobookResume : s.retry,
+            },
+            variant: order.unavailable == null
+                ? ButtonComponentVariant.primary
+                : ButtonComponentVariant.secondary,
+            onTap: order.retry,
+            shouldSurfaceExecutionStates: false,
+          ),
+          if (order.canShareCopy) ...[
+            TextButton(
+              onPressed: () => order.shareCopy(shareButtonRect(context, null)),
+              child: Text(s.photobookShareOrderPdf),
+            ),
+            if (order.copyFailed)
+              Text(
+                s.photobookShareError,
+                textAlign: TextAlign.center,
+                style: TextStyles.mini.copyWith(color: colors.warning),
+              ),
+          ],
+          const SizedBox(height: Spacing.sm),
+          ButtonComponent(
+            label: s.done,
+            variant: ButtonComponentVariant.secondary,
+            onTap: () {
+              Navigator.pop(context);
+              order.reset();
+            },
+          ),
+        ],
+      ],
+    );
+  }
 }

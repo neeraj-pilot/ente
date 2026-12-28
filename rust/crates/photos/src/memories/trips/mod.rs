@@ -1,4 +1,5 @@
 mod bases;
+mod books;
 mod surface;
 pub(super) mod v3;
 
@@ -18,6 +19,7 @@ use super::photo::Photo;
 use super::places::Places;
 
 pub(super) use bases::Base;
+pub(super) use books::trip_books;
 pub(super) use surface::{TripHistory, all_memories, memories, photos_on_screen};
 
 const MAX_TEMPORAL_GAP_DAYS: i64 = 15;

@@ -2884,6 +2884,10 @@
   "newAlbum": "New album",
   "newCollection": "New collection",
   "newest": "Newest",
+  "newFeaturePill": "New",
+  "@newFeaturePill": {
+    "description": "Pill on a menu row for a feature that has not been opened yet"
+  },
   "newLocation": "New location",
   "newPhotosEmoji": " new 📸",
   "newRange": "New range",
@@ -3223,8 +3227,235 @@
     }
   },
   "pets": "Furry companions",
+  "photobookAddPhoto": "Add photo",
+  "photobookAddHere": "Add to this page",
+  "photobookAddPages": "Add as new pages",
+  "photobookAddSpread": "Add two pages after this",
+  "photobookRemoveSpread": "Remove these two pages",
+  "photobookMoveSpread": "Move these pages",
+  "photobookTakeOut": "Drop here to take it out of the book",
+  "photobookPutBackHint": "Let go to put it back",
+  "photobookSwapHint": "Swap with this photo",
+  "photobookRemoveHint": "Take it out of the book",
+  "photobookChooseReplacement": "Choose a replacement",
+  "photobookMinimumPages": "You can’t remove pages because the book needs at least 24 pages.",
+  "photobookMightBelongHint": "No location, taken on the same days. Add the ones that fit.",
+  "photobookMoving": "Moving a photo",
+  "photobookSwap": "Swap",
+  "photobookReplace": "Replace",
+  "photobookStartOver": "Start over",
+  "photobookStartOverPrompt": "Start a new book from the current photos? Your edits will be lost.",
+  "photobookUnused": "Not in the book",
+  "photobookPlaced": "In the book",
+  "photobookYours": "Yours",
+  "photobookWithYou": "With you",
+  "photobookMightBelong": "Might belong",
+  "photobookEmptyTray": "No photos here.",
+  "photobookFilterCount": "{label} · {count}",
+  "@photobookFilterCount": {
+    "placeholders": {
+      "label": {"type": "String"},
+      "count": {"type": "int"}
+    }
+  },
+  "photobookSelected": "{count} selected",
+  "@photobookSelected": {"placeholders": {"count": {"type": "int"}}},
+  "photobookAddCaption": "Add a caption",
+  "photobookAddText": "Add text",
+  "photobookAllPages": "All pages",
+  "photobookBackCover": "Back cover",
+  "photobookBothPages": "Both pages",
+  "photobookCaption": "Caption",
+  "photobookLongCaption": "Long captions print smaller.",
+  "photobookLongTitle": "Long titles print smaller.",
+  "photobookTitleEmoji": "Titles can't include emoji.",
+  "photobookCoverError": "You can’t remove a cover.",
+  "photobookCropHint": "Pinch to zoom and drag to position.",
+  "photobookDraftError": "Couldn’t read your saved book. The draft is still on this device.",
+  "photobookExportPdf": "Export PDF",
+  "photobookFillCaptions": "Fill empty captions on single-photo pages with the captions from your photos?",
+  "photobookFrontCover": "Front cover",
+  "photobookHistoryError": "There are no more changes in that direction.",
+  "photobookLayoutError": "Choose a layout that fits the photos on this page.",
+  "photobookLayoutNumber": "Layout {number}",
+  "@photobookLayoutNumber": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "photobookLimitError": "A book can have up to 100 pages.",
+  "photobookMissingPhotos": "Some photos are no longer available.",
+  "photobookNeedPhotos": "Add backed-up photos to make a book.",
+  "photobookOnePage": "One page",
+  "photobookOpenError": "Couldn’t open this book. Try again.",
+  "photobookOrder": "Order",
+  "photobookOriginalError": "Couldn’t load an original for {page}. Check your connection or remove the photo in the editor.",
+  "@photobookOriginalError": {
+    "placeholders": {
+      "page": {
+        "type": "String"
+      }
+    }
+  },
+  "photobookPage": "Page",
+  "photobookPreviousPages": "Previous pages",
+  "photobookNextPages": "Next pages",
+  "photobookPageError": "This page is no longer available.",
+  "photobookPageNumber": "Page {page}",
+  "@photobookPageNumber": {
+    "placeholders": {
+      "page": {
+        "type": "int"
+      }
+    }
+  },
+  "photobookPages": "Pages {left} and {right}",
+  "@photobookPages": {
+    "placeholders": {
+      "left": {"type": "int"},
+      "right": {"type": "int"}
+    }
+  },
+  "photobookPhotoCaptions": "Use photo captions",
+  "photobookPhotoError": "This photo is unavailable.",
+  "photobookPhotoNumber": "Photo {number}",
+  "@photobookPhotoNumber": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "photobookPreviews": "Showing previews for unavailable originals.",
+  "photobookPrice": "{amount}, delivery included",
+  "@photobookPrice": {"placeholders": {"amount": {"type": "String"}}},
+  "photobookOrderTitle": "Order your book",
+  "photobookSpine": "On the spine: {title}",
+  "@photobookSpine": {"placeholders": {"title": {"type": "String"}}},
+  "photobookBlankSpine": "Nothing on the spine",
+  "photobookSummary": "{count} pages · Layflat · 21 × 21 cm · gloss",
+  "@photobookSummary": {"placeholders": {"count": {"type": "int"}}},
+  "photobookReady": "The book is ready to print",
+  "photobookReadyDetails": "No empty pages, and every photo is sharp enough.",
+  "photobookEmptyPages": "{count, plural, one{1 empty page} other{{count} empty pages}}",
+  "@photobookEmptyPages": {"placeholders": {"count": {"type": "int"}}},
+  "photobookSoftPhotos": "{count, plural, one{1 photo may print soft} other{{count} photos may print soft}}",
+  "@photobookSoftPhotos": {"placeholders": {"count": {"type": "int"}}},
+  "photobookNoOriginals": "{count, plural, one{1 original is missing} other{{count} originals are missing}}",
+  "@photobookNoOriginals": {"placeholders": {"count": {"type": "int"}}},
+  "photobookDeliveryCountry": "{code, select, AU{Australia} AT{Austria} BE{Belgium} CA{Canada} CZ{Czechia} DK{Denmark} FI{Finland} FR{France} DE{Germany} HK{Hong Kong} IE{Ireland} IL{Israel} IT{Italy} JP{Japan} MY{Malaysia} NL{Netherlands} NZ{New Zealand} NO{Norway} PL{Poland} PT{Portugal} SG{Singapore} ES{Spain} SE{Sweden} CH{Switzerland} GB{United Kingdom} US{United States} other{Choose country}}",
+  "@photobookDeliveryCountry": {"placeholders": {"code": {"type": "String"}}},
+  "photobookDeliveryCheck": "Checking delivery…",
+  "photobookSelectCountry": "Choose a delivery country",
+  "photobookDeliver": "{code, select, GB{We deliver to the {country}} US{We deliver to the {country}} NL{We deliver to the {country}} other{We deliver to {country}}}",
+  "@photobookDeliver": {"placeholders": {"code": {"type": "String"}, "country": {"type": "String"}}},
+  "photobookDeliveryTime": "Printed in 4 to 6 days, then posted.",
+  "photobookNoDelivery": "We don’t deliver there yet",
+  "photobookCheckFailed": "Couldn’t check delivery.",
+  "photobookTotal": "Total, delivery included",
+  "photobookContinue": "Continue to payment",
+  "photobookChooseDelivery": "Choose where to deliver your book.",
+  "photobookRetryDelivery": "Couldn’t check delivery. Try again.",
+  "photobookMissingOriginal": "A photo’s original is missing.",
+  "photobookOnlyBook": "Only this book is sent for printing.",
+  "photobookShareInstead": "Share a PDF instead",
+  "photobookShareOrderPdf": "Share the PDF",
+  "photobookPreparing": "Getting your book ready",
+  "photobookPreparingPage": "Getting page {page} of {count} ready",
+  "@photobookPreparingPage": {"placeholders": {"page": {"type": "int"}, "count": {"type": "int"}}},
+  "photobookUploading": "Uploading, {percent}%",
+  "@photobookUploading": {"placeholders": {"percent": {"type": "int"}}},
+  "photobookOpening": "Opening the payment page",
+  "photobookPreparingHint": "Then it uploads, and the payment page opens by itself. Keep the app open until then.",
+  "photobookUploadHint": "Keep the app open until the payment page opens.",
+  "photobookPageProgress": "{page} / {count}",
+  "@photobookPageProgress": {"placeholders": {"page": {"type": "int"}, "count": {"type": "int"}}},
+  "photobookProgress": "{percent}%",
+  "@photobookProgress": {"placeholders": {"percent": {"type": "int"}}},
+  "photobookStopping": "Stopping…",
+  "photobookResume": "Resume upload",
+  "photobookPaymentOpened": "The payment page is open in your browser.",
+  "photobookReopen": "Open it again",
+  "photobookPdfReady": "Your PDF is ready to share.",
+  "photobookPdfReadyChip": "PDF ready",
+  "photobookPdfFailed": "PDF failed",
+  "photobookPaymentReady": "Payment ready",
+  "photobookOpenPayment": "Open payment page",
+  "photobookSharing": "Sharing your PDF…",
+  "photobookSharePdf": "Share PDF",
+  "photobookPdfHint": "Creates a 300 dpi CMYK PDF from your original photos.",
+  "photobookGoPage": "Go to {page}",
+  "@photobookGoPage": {"placeholders": {"page": {"type": "String"}}},
+  "photobookBrowserError": "Couldn’t open the payment page. Check your browser and try again.",
+  "photobookShareError": "Couldn’t share the PDF. Check that a sharing app is available and try again.",
+  "photobookInvalidBook": "Place at least one photo in the book and try again.",
+  "photobookInvalidTitle": "Check your title and remove any emoji before trying again.",
+  "photobookNetworkError": "Can’t reach the order service. Check your connection and try again.",
+  "photobookBusyError": "Payment is still being prepared. Try again shortly.",
+  "photobookExpired": "Your upload expired. Upload the book again to continue.",
+  "photobookStorageError": "Couldn’t save the PDF. Check the free space on your device and try again.",
+  "photobookEncodingError": "Couldn’t prepare a page for printing. Try again.",
+  "photobookTooLarge": "The PDF exceeds the 2 GiB limit. Remove some pages and try again.",
+  "photobookRejected": "The order service couldn’t accept this book. Try again.",
+  "photobookFailed": "Couldn’t finish that step. Try again.",
+  "photobookLeaveTitle": "Stop preparing your book?",
+  "photobookLeavePrompt": "Leaving the editor will cancel the current job. Your edits will stay saved.",
+  "photobookStay": "Keep going",
+  "photobookLeave": "Stop and leave",
+  "photobookDeliveryDetails": "{count} pages\ndelivery included",
+  "@photobookDeliveryDetails": {"placeholders": {"count": {"type": "int"}}},
+  "photobookPrintDetails": "{count} pages · Layflat · 21 × 21 cm",
+  "@photobookPrintDetails": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "photobookRebuild": "Rebuild book",
+  "photobookRebuildPrompt": "Keep the cover and rebuild the inside pages? This clears your edits to those pages.",
+  "photobookRequiredError": "Keep at least 24 pages in the book.",
+  "photobookSaveError": "Changes couldn’t be saved on this device.",
+  "photobookSaved": "Saved",
+  "photobookSaving": "Saving…",
+  "photobookBook": "Book",
+  "photobookUntitled": "Untitled book",
+  "photobookTitleHint": "Add a title",
+  "photobookSpreadError": "Use one photo next to an empty page.",
+  "photobookTitleError": "Use up to 150 characters without emoji.",
+  "photobookTurn": "Turn pages",
+  "photobookPausedHint": "Getting your book ready. Editing is paused.",
+  "photobookPreviewHint": "Pinch to zoom. Tap a page to change it.",
+  "photobookTurnHint": "Swipe to turn the page. Tap a page to change it.",
+  "photobookUpdateError": "Couldn’t update this book. Try again.",
+  "photobookAlbumsNote": "Every album can become a book.",
+  "photobookFindingTrips": "Looking through your photos",
+  "photobookGiftIdea": "Gift idea",
+  "photobookGifts": "Gifts",
+  "photobookGiftsNote": "Books for the birthdays coming up next.",
+  "photobookMonthRange": "{start}–{end}",
+  "@photobookMonthRange": {
+    "placeholders": {
+      "start": {},
+      "end": {}
+    }
+  },
+  "photobookNoPhotosMessage": "Your books show up here once you have photos.",
+  "photobookNoPhotosTitle": "No photos yet",
+  "photobookNoTripsMessage": "Trips show up when photos taken away from home have a location.",
+  "photobookNoTripsTitle": "No trips found yet",
   "photobookPreviewAddPhotos": "Add photos to preview your photobook",
   "photobookPreviewCaption": "Your favorite moments, in a book",
+  "photobooks": "Photobooks",
+  "photobookSetBirthdayNote": "Set a birthday on a person to see them here.",
+  "photobooksMenuSubtitle": "Print your trips, years and albums",
+  "photobooksSubtitle": "Your trips, years and albums, ready to print.",
+  "photobookTrips": "Trips",
+  "photobookTripsNote": "Found from where your photos were taken.",
+  "photobookYears": "Years",
+  "photobookYearsNote": "One book for each year, month by month.",
   "photoGridSize": "Photo grid size",
   "photoLibraryAddPermissionRequired": "Ente needs permission to save photos and videos to Apple Photos. You can allow access in Settings.",
   "photoLibraryAddPermissionRestricted": "Photo Library access is restricted on this device.",
@@ -3264,6 +3495,7 @@
     "placeholders": {
       "count": {
         "type": "int",
+        "format": "decimalPattern",
         "example": "2"
       }
     }

@@ -5,8 +5,13 @@ use crate::{
     variants::{Frame, VARIANTS, Variant, variant},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+
 use unicode_properties::UnicodeEmoji;
+
+mod placement;
+mod print_check;
+pub use print_check::PrintCheck;
 
 const BACK_COVER_LOGO: Frame = {
     let height = 3.1;
@@ -49,7 +54,24 @@ pub struct Image {
     pub taken: i64,
 }
 
+impl TryFrom<&Photo> for Image {
+    type Error = Error;
+
+    fn try_from(photo: &Photo) -> Result<Self> {
+        Ok(Self {
+            id: photo.file_id.ok_or(Error::Photo)?.to_string(),
+            width: photo.width,
+            height: photo.height,
+            taken: photo.date_taken_ms,
+        })
+    }
+}
+
 impl Image {
+    fn aspect(&self) -> Option<f32> {
+        (self.width > 0 && self.height > 0).then(|| self.width as f32 / self.height as f32)
+    }
+
     fn photo(&self) -> Photo {
         Photo {
             date_taken_ms: self.taken,
@@ -68,6 +90,29 @@ pub struct Slot {
 }
 
 impl Slot {
+    fn oriented(&self, aspect: f32) -> f32 {
+        if self.rotation.is_multiple_of(180) {
+            aspect
+        } else {
+            1. / aspect
+        }
+    }
+
+    fn rotate(&mut self, aspect: Option<f32>, frame: f32) {
+        let crop = self.crop;
+        let ratio = self.oriented(aspect.unwrap_or(1.));
+        // Translate frame offsets to fractions of the covered photo before turning.
+        let size = |r: f32| ((r / frame).max(1.), (frame / r).max(1.));
+        let (w, h) = size(ratio);
+        let (turned_w, turned_h) = size(1. / ratio);
+        self.crop.x = -crop.y / h * turned_w;
+        self.crop.y = crop.x / w * turned_h;
+        if aspect.is_some() {
+            self.crop = self.crop.constrained(1. / ratio, frame);
+        }
+        self.rotation = (self.rotation + 90) % 360;
+    }
+
     fn new(photo: usize) -> Self {
         Self {
             photo,
@@ -90,6 +135,14 @@ pub struct Page {
     pub center: String,
     pub spread: bool,
     pub source: bool,
+}
+
+fn frame_aspect(frame: &Frame, spread: bool) -> f32 {
+    if spread {
+        2.
+    } else {
+        (frame.width / frame.height) as f32
+    }
 }
 
 impl Page {
@@ -136,24 +189,13 @@ impl Page {
                 if !slot.rotation.is_multiple_of(90) || slot.rotation >= 360 {
                     return Err(Error::Photo);
                 }
-                if photo.width == 0 || photo.height == 0 {
-                    slot.crop.zoom = slot.crop.zoom.clamp(1., 4.);
-                    continue;
-                }
-                let ratio = photo.width as f32 / photo.height as f32;
-                let ratio = if slot.rotation.is_multiple_of(180) {
-                    ratio
+                if let Some(aspect) = photo.aspect() {
+                    slot.crop = slot
+                        .crop
+                        .constrained(slot.oriented(aspect), frame_aspect(frame, self.spread));
                 } else {
-                    1. / ratio
-                };
-                slot.crop = slot.crop.constrained(
-                    ratio,
-                    if self.spread {
-                        2.
-                    } else {
-                        (frame.width / frame.height) as f32
-                    },
-                );
+                    slot.crop.zoom = slot.crop.zoom.clamp(1., 4.);
+                }
             }
         }
         Ok(())
@@ -163,6 +205,8 @@ impl Page {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Book {
     pub title: String,
+    #[serde(default)]
+    custom_cover_title: bool,
     pub photos: Vec<Image>,
     pub pages: Vec<Page>,
 }
@@ -202,6 +246,7 @@ pub enum Edit {
     },
     Rotate {
         slot: usize,
+        aspect: Option<f32>,
     },
     Remove {
         slot: usize,
@@ -216,6 +261,31 @@ pub enum Edit {
         captions: std::collections::HashMap<String, String>,
     },
     Regroup,
+    Replace {
+        slot: usize,
+        photo: String,
+    },
+    Swap {
+        slot: usize,
+        page: usize,
+        other: usize,
+    },
+    Move {
+        slot: usize,
+        page: usize,
+    },
+    Add {
+        photos: Vec<String>,
+    },
+    AddPages {
+        photos: Vec<String>,
+    },
+    MoveSpread {
+        to: usize,
+    },
+    InsertSpread,
+    RemoveSpread,
+    StartOver,
 }
 
 impl Book {
@@ -225,7 +295,11 @@ impl Book {
         title: &str,
     ) -> Result<Self> {
         let photos: Vec<_> = files.into_iter().filter_map(|file| file.photo()).collect();
-        let mut indices = layout::selected_indices(&photos);
+        Self::from_photos(&photos, cover_id, title)
+    }
+
+    fn from_photos(photos: &[Photo], cover_id: Option<i64>, title: &str) -> Result<Self> {
+        let mut indices = layout::selected_indices(photos);
         if indices.is_empty() {
             return Err(Error::Photo);
         }
@@ -243,16 +317,10 @@ impl Book {
         let title = normalized_title(title);
         let mut book = Self {
             title: spine_title(title).unwrap_or_default().to_owned(),
+            custom_cover_title: false,
             photos: selected
                 .iter()
-                .map(|photo| {
-                    Ok(Image {
-                        id: photo.file_id.ok_or(Error::Photo)?.to_string(),
-                        width: photo.width,
-                        height: photo.height,
-                        taken: photo.date_taken_ms,
-                    })
-                })
+                .map(Image::try_from)
                 .collect::<Result<_>>()?,
             pages: Vec::new(),
         };
@@ -266,20 +334,21 @@ impl Book {
         Ok(book)
     }
 
-    fn regroup(&mut self) {
+    fn regroup(&mut self, source: &Source) {
         let photos: Vec<_> = self.photos.iter().map(Image::photo).collect();
-        self.set_pages(layout::imported_book(&photos));
+        let cover = self.pages[0].clone();
+        let photo = cover.slots.first().map(|s| s.photo);
+        let available: HashSet<_> = source.photos.iter().map(|p| &p.id).collect();
+        let interior: Vec<_> = (0..photos.len())
+            .filter(|&i| Some(i) != photo && available.contains(&self.photos[i].id))
+            .take(layout::capacity(MAX_PAGES) - 1)
+            .collect();
+        self.set_pages(layout::assemble_book(&photos, photo, &interior, MIN_PAGES));
+        self.pages[0] = cover;
     }
 
     fn set_pages(&mut self, pages: Vec<layout::Page>) {
-        self.pages = pages
-            .into_iter()
-            .map(|p| Page {
-                layout: p.variant.unwrap_or_default().to_owned(),
-                slots: p.photo_indices.into_iter().map(Slot::new).collect(),
-                ..Page::default()
-            })
-            .collect();
+        self.pages = pages.into_iter().map(Page::from).collect();
         self.pages
             .resize_with(self.pages.len().max(MIN_PAGES), Page::default);
     }
@@ -348,7 +417,7 @@ impl Book {
         }
     }
 
-    fn apply(&mut self, i: usize, cmd: Edit) -> Result<usize> {
+    fn apply(&mut self, source: &Source, i: usize, cmd: Edit) -> Result<usize> {
         let last = self.pages.len() - 1;
         let mut focus = i;
         let page = self.pages.get_mut(i).ok_or(Error::Page)?;
@@ -359,12 +428,26 @@ impl Book {
                     return Err(Error::Title);
                 }
                 self.title = normalized_title(&title).to_owned();
+                if !self.custom_cover_title {
+                    let cover = &mut self.pages[0];
+                    if cover.slots.is_empty() {
+                        cover.center.clone_from(&self.title);
+                    } else {
+                        cover.top.clone_from(&self.title);
+                        if !cover.top.is_empty() && cover.layout == "1-full" {
+                            cover.layout = "1-padded".into();
+                        }
+                    }
+                }
             }
             Edit::Captions {
                 top,
                 bottom,
                 center,
             } => {
+                if i == 0 && (page.top != top || page.center != center) {
+                    self.custom_cover_title = true;
+                }
                 if page.slots.is_empty() {
                     page.center = center;
                 } else {
@@ -392,23 +475,68 @@ impl Book {
                 page.slots.get_mut(slot).ok_or(Error::Photo)?.crop = crop;
                 self.sync_spread(i);
             }
-            Edit::Rotate { slot } => {
+            Edit::Rotate { slot, aspect } => {
                 let s = page.slots.get_mut(slot).ok_or(Error::Photo)?;
-                let rotation = (s.rotation + 90) % 360;
-                *s = Slot::new(s.photo);
-                s.rotation = rotation;
+                let frame = &variant(&page.layout).ok_or(Error::Layout)?.frames[slot];
+                let aspect = self.photos[s.photo].aspect().or(aspect);
+                s.rotate(aspect, frame_aspect(frame, page.spread));
                 self.sync_spread(i);
             }
             Edit::Remove { slot } => {
-                if slot >= page.slots.len() {
-                    return Err(Error::Photo);
-                }
-                if page.spread {
-                    self.pages[start..=end].fill(Page::default());
+                self.take(i, slot)?;
+            }
+            Edit::Replace { slot, photo } => {
+                if let Some((page, other)) = self.placement(&photo) {
+                    self.swap(i, slot, page, other)?;
                 } else {
-                    page.slots.remove(slot);
-                    page.arrange(&self.photos);
+                    let replacement = self.source_photo(source, &photo)?;
+                    *self.slot_mut(i, slot)? = Slot::new(replacement);
+                    self.sync_spread(i);
                 }
+            }
+            Edit::Swap {
+                slot,
+                page: to,
+                other,
+            } => {
+                self.swap(i, slot, to, other)?;
+                focus = to;
+            }
+            Edit::Move { slot, page: to } => {
+                if to == i || (page.spread && to == i ^ 1) {
+                    return Err(Error::Page);
+                }
+                let moved = self.take(i, slot)?;
+                self.place(to, vec![moved])?;
+                focus = to;
+            }
+            Edit::Add { photos } => {
+                let slots = self.unused_slots(source, photos)?;
+                self.place(i, slots)?;
+            }
+            Edit::AddPages { photos } => {
+                let slots = self.unused_slots(source, photos)?;
+                let photos: Vec<_> = self.photos.iter().map(Image::photo).collect();
+                let indices: Vec<_> = slots.iter().map(|s| s.photo).collect();
+                let pages = layout::interior_pages(&photos, &indices)
+                    .into_iter()
+                    .map(Page::from)
+                    .collect();
+                focus = self.insert_spreads(i, pages)?;
+            }
+            Edit::MoveSpread { to } => focus = self.move_spread(i, to)?,
+            Edit::InsertSpread => focus = self.insert_spreads(i, vec![Page::default(); 2])?,
+            Edit::RemoveSpread => {
+                let start = self.pair_start(i)?;
+                if self.pages.len() == MIN_PAGES {
+                    return Err(Error::Required);
+                }
+                self.pages.drain(start..start + 2);
+                focus = start;
+            }
+            Edit::StartOver => {
+                *self = source.initial.clone().ok_or(Error::Photo)?;
+                focus = 0;
             }
             Edit::Spread => {
                 if page.spread {
@@ -477,7 +605,7 @@ impl Book {
                 }
             }
             Edit::Regroup => {
-                self.regroup();
+                self.regroup(source);
                 focus = 0;
             }
         }
@@ -493,7 +621,23 @@ pub struct Draft {
 }
 
 #[derive(Default)]
+struct Source {
+    photos: Vec<Image>,
+    initial: Option<Book>,
+}
+
+impl Source {
+    fn from_book(book: &Book) -> Self {
+        Self {
+            photos: book.photos.clone(),
+            initial: Some(book.clone()),
+        }
+    }
+}
+
+#[derive(Default)]
 pub struct Editor {
+    source: Source,
     book: Option<Book>,
     undo: VecDeque<(Book, usize)>,
     redo: Vec<(Book, usize)>,
@@ -502,6 +646,8 @@ pub struct Editor {
 pub struct Snapshot<'a> {
     pub book: &'a Book,
     pub focus: usize,
+    pub unused: Vec<&'a str>,
+    pub print_check: PrintCheck,
     pub faces: Vec<Option<usize>>,
     pub variants: &'static [Variant],
     pub safe: f64,
@@ -521,6 +667,46 @@ impl Editor {
     }
 
     pub fn resume(&mut self, draft: Draft) -> Result<Snapshot<'_>> {
+        self.load(Source::from_book(&draft.book), draft)
+    }
+
+    pub fn open_album<'a>(
+        &mut self,
+        files: impl IntoIterator<Item = crate::album::AlbumFile<'a>>,
+        cover_id: Option<i64>,
+        title: &str,
+        might_belong: &[i64],
+        draft: Option<Draft>,
+    ) -> Result<Snapshot<'_>> {
+        let mut seen = HashSet::new();
+        let mut photos: Vec<_> = files
+            .into_iter()
+            .filter_map(|file| file.photo())
+            .filter(|p| seen.insert(p.file_id))
+            .collect();
+        let all = photos.iter().map(Image::try_from).collect::<Result<_>>()?;
+        let deferred: HashSet<_> = might_belong.iter().copied().collect();
+        photos.retain(|p| !p.file_id.is_some_and(|id| deferred.contains(&id)));
+        let initial = (!photos.is_empty())
+            .then(|| Book::from_photos(&photos, cover_id, title))
+            .transpose()?;
+        let draft = match draft {
+            Some(draft) => draft,
+            None => Draft {
+                book: initial.clone().ok_or(Error::Photo)?,
+                focus: 0,
+            },
+        };
+        self.load(
+            Source {
+                photos: all,
+                initial,
+            },
+            draft,
+        )
+    }
+
+    fn load(&mut self, source: Source, draft: Draft) -> Result<Snapshot<'_>> {
         let Draft { mut book, focus } = draft;
         if book.photos.iter().any(|p| p.id.parse::<i64>().is_err()) {
             return Err(Error::Photo);
@@ -530,6 +716,18 @@ impl Editor {
             return Err(Error::Page);
         }
         book.title = normalized_title(&book.title).to_owned();
+        let cover = &book.pages[0];
+        let caption = if cover.slots.is_empty() {
+            &cover.center
+        } else {
+            &cover.top
+        };
+        book.custom_cover_title |= spine_title(caption).unwrap_or_default() != book.title
+            && !source
+                .initial
+                .as_ref()
+                .is_some_and(|original| original.pages[0].top == *caption);
+        self.source = source;
         self.undo.clear();
         self.redo.clear();
         self.book = Some(book);
@@ -538,8 +736,18 @@ impl Editor {
 
     fn snapshot(&self, focus: usize) -> Result<Snapshot<'_>> {
         let book = self.book.as_ref().ok_or(Error::Page)?;
+        let mut missing = book.placed();
+        let unused = self
+            .source
+            .photos
+            .iter()
+            .map(|p| p.id.as_str())
+            .filter(|id| !missing.remove(id))
+            .collect();
         Ok(Snapshot {
             book,
+            unused,
+            print_check: book.print_check(&missing),
             focus,
             faces: layout::flip_pages(book.pages.len())
                 .map(|p| p.page_index)
@@ -556,7 +764,7 @@ impl Editor {
     pub fn edit(&mut self, i: usize, cmd: Edit) -> Result<Snapshot<'_>> {
         let current = self.book.as_mut().ok_or(Error::Page)?;
         let mut next = current.clone();
-        let focus = next.apply(i, cmd)?;
+        let focus = next.apply(&self.source, i, cmd)?;
         if *current != next {
             self.undo.push_back((std::mem::replace(current, next), i));
             if self.undo.len() > 50 {
@@ -619,6 +827,73 @@ mod tests {
     }
 
     #[test]
+    fn rebuilding_preserves_the_cover_and_opening_order() {
+        let mut book = test_book();
+        let original = book.clone();
+        book.apply(&Source::from_book(&book), 2, Edit::Remove { slot: 0 })
+            .unwrap();
+        book.apply(&Source::from_book(&book), 2, Edit::Regroup)
+            .unwrap();
+        assert_eq!(book, original);
+    }
+
+    #[test]
+    fn titles_follow_the_spine_until_edited_on_the_cover() {
+        let mut book = test_book();
+        let rename = |title: &str| Edit::Title {
+            title: title.into(),
+        };
+        book.apply(&Source::from_book(&book), 1, rename("Lisbon"))
+            .unwrap();
+        assert_eq!(book.pages[0].top, "Lisbon");
+        book.apply(
+            &Source::from_book(&book),
+            0,
+            Edit::Captions {
+                top: "Portugal".into(),
+                bottom: String::new(),
+                center: String::new(),
+            },
+        )
+        .unwrap();
+        book.apply(&Source::from_book(&book), 2, rename("Lisbon 2024"))
+            .unwrap();
+        book.apply(&Source::from_book(&book), 0, Edit::Regroup)
+            .unwrap();
+        assert_eq!(book.title, "Lisbon 2024");
+        assert_eq!(book.pages[0].top, "Portugal");
+    }
+
+    #[test]
+    fn an_old_spine_only_edit_does_not_detach_the_source_title() {
+        let mut book = test_book();
+        book.title = "Earlier edit".into();
+        let mut editor = Editor::default();
+        editor
+            .open_album(
+                [crate::album::AlbumFile {
+                    id: 3,
+                    name: "lake.jpg",
+                    ..Default::default()
+                }],
+                Some(3),
+                "Alps 🏔",
+                &[],
+                Some(Draft { book, focus: 0 }),
+            )
+            .unwrap();
+        let view = editor
+            .edit(
+                1,
+                Edit::Title {
+                    title: "Hike".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(view.book.pages[0].top, "Hike");
+    }
+
+    #[test]
     fn spine_title_uses_web_character_rules() {
         for title in ["Été #1", "結婚式 * ★"] {
             assert!(spine_title(title).is_some(), "{title}");
@@ -635,14 +910,21 @@ mod tests {
     fn photo_captions_skip_covers_manual_text_and_spreads() {
         let mut book = test_book();
         book.pages[1].bottom = "Mine".into();
-        book.apply(3, Edit::Remove { slot: 0 }).unwrap();
-        book.apply(2, Edit::Spread).unwrap();
+        book.apply(&Source::from_book(&book), 3, Edit::Remove { slot: 0 })
+            .unwrap();
+        book.apply(&Source::from_book(&book), 2, Edit::Spread)
+            .unwrap();
         let captions = book
             .photos
             .iter()
             .map(|p| (p.id.clone(), "A\n day".into()))
             .collect();
-        book.apply(0, Edit::PhotoCaptions { captions }).unwrap();
+        book.apply(
+            &Source::from_book(&book),
+            0,
+            Edit::PhotoCaptions { captions },
+        )
+        .unwrap();
         let text = book.pages[..5].iter().map(|p| p.bottom.as_str());
         assert!(text.eq(["", "Mine", "", "", "A day"]));
     }
@@ -654,7 +936,15 @@ mod tests {
         let mut editor = Editor::default();
         editor.open(book).unwrap();
         editor.edit(3, Edit::Remove { slot: 0 }).unwrap();
-        editor.edit(2, Edit::Rotate { slot: 0 }).unwrap();
+        editor
+            .edit(
+                2,
+                Edit::Rotate {
+                    slot: 0,
+                    aspect: None,
+                },
+            )
+            .unwrap();
         editor.edit(2, Edit::Spread).unwrap();
         let crop = Crop {
             zoom: 1.,

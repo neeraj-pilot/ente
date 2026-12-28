@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 pub use ente_location::Coordinate;
 use ente_photos::memories;
 use ente_photos::memories::CityLookup;
@@ -6,7 +8,7 @@ pub use ente_photos::memories::{
     Memory, MemoryBoundary, MemoryFile, MemoryKind, MemoryPerson, MemoryPhotoFraming,
     MemoryPhotoPose, OneDay, PeopleActivity, PeopleMemory, PeopleMemoryType, Period,
     ShownClipMemory, ShownPerson, ShownSpecial, ShownTrip, SmartMemories, Special, SpecialFormat,
-    ThenAndNow, TimeMemory, TripDetection, TripMemory, TripName,
+    ThenAndNow, TimeMemory, TripBook, TripDetection, TripMemory, TripName,
 };
 use flutter_rust_bridge::frb;
 
@@ -293,6 +295,20 @@ pub enum _TripName {
     Pair { first: String, second: String },
 }
 
+#[frb(mirror(TripBook))]
+pub struct _TripBook {
+    pub location: Coordinate,
+    pub name: Option<TripName>,
+    pub year: i32,
+    pub key: String,
+    pub first_local_time: i64,
+    pub last_local_time: i64,
+    pub cover_id: i64,
+    pub yours: Vec<i64>,
+    pub with_you: Vec<i64>,
+    pub might_belong: Vec<i64>,
+}
+
 #[frb(mirror(BaseMemory))]
 pub struct _BaseMemory {
     pub location: Coordinate,
@@ -402,5 +418,20 @@ pub fn compute_all_trip_memories(
         period,
         cities.as_deref().map(|cities| &cities.0 as &dyn CityLookup),
         detection,
+    )
+}
+
+pub fn compute_trip_books(
+    files: Vec<MemoryFile>,
+    cameras: HashMap<i64, String>,
+    period: Period,
+    cities: Option<RustAutoOpaque<LocationIndex>>,
+) -> Vec<TripBook> {
+    let cities = cities.as_ref().map(RustAutoOpaque::blocking_read);
+    memories::compute_trip_books(
+        &files,
+        &cameras,
+        period,
+        cities.as_deref().map(|cities| &cities.0 as &dyn CityLookup),
     )
 }

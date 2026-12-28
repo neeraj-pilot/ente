@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:ui' as ui;
 
 import 'package:collection/collection.dart';
+import 'package:ente_strings/ente_strings.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -15,20 +17,15 @@ ui.Rect frameRect(Json frame, [double scale = 1]) => ui.Rect.fromLTWH(
   scale * (frame['height'] as num),
 );
 
+ui.Rect scaledFrame(ui.Rect frame, double edge) =>
+    frame.topLeft * (edge / 100) & (frame.size * (edge / 100));
+
 class Document {
   Document(this.data);
   factory Document.parse(String reply) {
     final result = jsonDecode(reply) as Json;
     if (result['error'] case final String error) {
-      throw PlatformException(
-        code: error,
-        message: switch (error) {
-          'Title' => 'Use up to 150 characters without emoji.',
-          'Required' => 'A book needs at least 24 pages.',
-          'Spread' => 'Use one photo next to an empty page.',
-          _ => 'Couldn’t complete this action ($error).',
-        },
-      );
+      throw PlatformException(code: error);
     }
     return Document(result);
   }
@@ -39,24 +36,81 @@ class Document {
   late final pages = (book['pages'] as List).cast<Json>();
   late final faces = (data['faces'] as List).cast<int?>();
   late final layouts = (data['variants'] as List).cast<Json>();
+  late final unused = (data['unused'] as List)
+      .cast<String>()
+      .map(int.parse)
+      .toList();
+  late final placed = <int, int>{
+    for (var i = 0; i < pages.length; i++)
+      if (!isSpread(i) || pages[i]['source'] == true)
+        for (final id in ids(i)) id: i,
+  };
+  int room(int i) {
+    if (i == pages.length - 1 || isSpread(i)) return 0;
+    return (i == 0 ? 1 : 4) - slots(i).length;
+  }
+
+  bool paired(int i) => i >= 2 && i < pages.length - 2;
+  bool get canInsert => pages.length < 100;
+  bool get canRemove => pages.length > 24;
+
   int get last => faces.length ~/ 2;
   int get focus => data['focus'] as int;
   String get title => book['title'] as String;
+  String? get titleField =>
+      book['custom_cover_title'] == true ? null : captionFields(0).first;
   int spread(int page) => (faces.indexOf(page) + 1) ~/ 2;
-  String label(int i) => i == 0
-      ? 'Front cover'
+  int pageAt(int spread) => visible(spread).last;
+  String label(int i, StringsLocalizations strings) => i == 0
+      ? strings.photobookFrontCover
       : i == pages.length - 1
-      ? 'Back cover'
-      : 'Page $i';
+      ? strings.photobookBackCover
+      : strings.photobookPageNumber(page: i);
+  String spreadLabel(int spread, StringsLocalizations strings) {
+    final pair = visible(spread);
+    return pair.first == pair.last
+        ? label(pair.first, strings)
+        : strings.photobookPages(left: pair.first, right: pair.last);
+  }
+
+  bool isSpread(int page) => pages[page]['spread'] == true;
+  bool canSpread(int page) {
+    if (isSpread(page)) return true;
+    if (page < 2 || page >= pages.length - 2 || slots(page).length != 1) {
+      return false;
+    }
+    final other = page ^ 1;
+    return slots(other).isEmpty && pages[other]['center'] == '';
+  }
+
+  List<String> captionFields(int page) => isSpread(page)
+      ? const []
+      : slots(page).isEmpty
+      ? const ['center']
+      : const ['top', 'bottom'];
+
+  List<Json> layoutsFor(int page) {
+    final count = slots(page).length;
+    if (count == 0 || isSpread(page)) return const [];
+    return layouts
+        .where(
+          (layout) =>
+              (layout['frames'] as List).length == count &&
+              (page == 0 || layout['cover_only'] == false),
+        )
+        .toList();
+  }
+
   List<Json> slots(int i) => (pages[i]['slots'] as List).cast<Json>();
   int photoId(Json slot) =>
       int.parse(photos[slot['photo'] as int]['id'] as String);
   Iterable<int> ids(int i) => slots(i).map(photoId);
 
   List<ui.Rect> frames(int page) {
-    if (pages[page]['spread'] == true) {
+    if (isSpread(page)) {
       return [ui.Rect.fromLTWH(page.isEven ? 0 : -100, 0, 200, 100)];
     }
+    if (slots(page).isEmpty) return const [];
     final layout = layouts.firstWhere((v) => v['key'] == pages[page]['layout']);
     return (layout['frames'] as List).cast<Json>().map(frameRect).toList();
   }
@@ -78,7 +132,8 @@ class Document {
 }
 
 class Texture {
-  Texture(this.image);
+  Texture(this.image, {this.fullBleed = false});
+  final bool fullBleed;
   final ui.Image image;
   ui.ImageShader? _shader;
   late final paint = ui.Paint()
@@ -89,6 +144,8 @@ class Texture {
       Float64List.fromList([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]),
       filterQuality: ui.FilterQuality.low,
     ));
+  Texture clone() => Texture(image.clone(), fullBleed: fullBleed);
+
   void dispose() {
     _shader?.dispose();
     image.dispose();
@@ -99,63 +156,174 @@ abstract class Deck extends ChangeNotifier {
   Future<ui.Image?> render(int page, int size);
 
   late Document doc;
-  final pages = <int, Texture>{};
+  final _zoomed = <int, Texture>{};
+  final _sharp = <int, Texture>{};
+  final _small = <int, Texture>{};
+  late final Map<int, Texture> pages = CombinedMapView([
+    _zoomed,
+    _sharp,
+    _small,
+  ]);
   final _tiles = <int, ValueNotifier<ui.Image?>>{};
-  ValueListenable<ui.Image?> tile(int page) {
-    final value = _tiles.putIfAbsent(
-      page,
-      () => ValueNotifier(pages[page]?.image),
-    );
-    if (value.value == null) unawaited(_pump());
-    return value;
-  }
+  ValueListenable<ui.Image?> tile(int page) =>
+      _tiles.putIfAbsent(page, () => ValueNotifier(pages[page]?.image));
 
-  void _evict(int page) {
-    _tiles[page]?.value = null;
-    pages.remove(page)?.dispose();
-  }
-
-  final _invalid = <int>{};
+  final _pendingRefresh = <int, Object>{};
   int center = 0;
+  int? _focusedPage;
+  bool _reading = false;
+  bool _highResolution = false;
+
+  set highResolution(bool enabled) {
+    if (enabled == _highResolution) return;
+    _highResolution = enabled;
+    if (enabled) {
+      unawaited(_pump());
+    } else {
+      for (final page in _zoomed.keys) {
+        _zoomed[page]!.dispose();
+        _tiles[page]?.value = _sharp[page]?.image;
+      }
+      _zoomed.clear();
+    }
+  }
+
+  bool get reading => _reading;
+  int? _preview;
+  VoidCallback? _onReady;
+
+  void preview(int? spread, [VoidCallback? onReady]) {
+    _preview = spread;
+    _onReady = onReady;
+    if (spread == null) return;
+    if (doc.visible(spread).every(pages.containsKey)) {
+      preview(null);
+      onReady?.call();
+    } else {
+      unawaited(_pump());
+    }
+  }
+
+  set reading(bool reading) {
+    _reading = reading;
+    if (reading) unawaited(_pump());
+  }
+
+  void enlarge(int? page) {
+    if (page == _focusedPage) return;
+    _focusedPage = page;
+    unawaited(_pump());
+  }
+
   bool _busy = false;
   bool _closed = false;
   bool get isClosed => _closed;
-  int _revision = 0;
+  Completer<void>? _focusedReady;
+
+  Future<void> waitForFocusedPage() async {
+    final page = _focusedPage;
+    if (page == null || !_busy) return;
+    if (_sharp.containsKey(page) && !_pendingRefresh.containsKey(page)) return;
+    await (_focusedReady ??= Completer<void>()).future;
+  }
+
+  void _finishFocus() {
+    _focusedReady?.complete();
+    _focusedReady = null;
+  }
 
   void accept(Document next) {
-    for (final i in pages.keys.toList()) {
-      if (i >= next.pages.length ||
-          (i == doc.pages.length - 1) != (i == next.pages.length - 1) ||
-          !const DeepCollectionEquality().equals(doc.pages[i], next.pages[i])) {
-        _evict(i);
+    if (pages.isNotEmpty) _reusePages(next);
+    preview(null);
+    doc = next;
+    if (_focusedPage != null) _focusedPage = doc.focus;
+    focus(doc.spread(doc.focus), force: true);
+  }
+
+  List<Object> _key(Document book, int i) => [
+    book.pages[i],
+    book.ids(i).toList(),
+    i == 0,
+    i == book.pages.length - 1,
+    book.isSpread(i) && i.isOdd,
+  ];
+
+  void _reusePages(Document next) {
+    const equality = DeepCollectionEquality();
+    final old = HashMap<List<Object>, int>(
+      equals: equality.equals,
+      hashCode: equality.hash,
+    );
+    final keys = {for (final i in pages.keys) i: _key(doc, i)};
+    for (final entry in keys.entries) {
+      if (!_pendingRefresh.containsKey(entry.key)) old[entry.value] = entry.key;
+    }
+    final changes = <int, int?>{};
+    for (var i = 0; i < next.pages.length; i++) {
+      final updated = _key(next, i);
+      if (!equality.equals(keys[i], updated)) changes[i] = old[updated];
+    }
+    for (final i in keys.keys.where((i) => i >= next.pages.length)) {
+      changes[i] = null;
+    }
+    void remap(Map<int, Texture> cache, {required bool sharp}) {
+      final before = Map.of(cache);
+      for (final entry in changes.entries) {
+        final i = entry.key;
+        if (sharp &&
+            entry.value == null &&
+            i < next.pages.length &&
+            cache.containsKey(i)) {
+          _pendingRefresh[i] = Object();
+          continue;
+        }
+        if (sharp) _pendingRefresh.remove(i);
+        cache.remove(i);
+        if (before[entry.value] case final image?) cache[i] = image.clone();
+      }
+      for (final i in changes.keys) {
+        if (cache[i] != before[i]) before[i]?.dispose();
       }
     }
-    doc = next;
-    _revision++;
-    focus(doc.spread(doc.focus), force: true);
+
+    remap(_small, sharp: false);
+    remap(_sharp, sharp: true);
+    for (final i in changes.keys) {
+      _tiles[i]?.value = pages[i]?.image;
+    }
   }
 
   void refresh(int id) {
     for (final i in doc.near(center)) {
-      if (doc.ids(i).contains(id)) _invalid.add(i);
+      if (doc.ids(i).contains(id)) _pendingRefresh[i] = Object();
     }
     _pump();
   }
 
   int _size(int page) {
-    if ((doc.spread(page) - center).abs() > 1) {
-      return _tiles.containsKey(page) ? 144 : 0;
+    if (_reading && doc.spread(page) == center) {
+      if (_highResolution &&
+          _sharp[page]?.image.width == 1440 &&
+          !_pendingRefresh.containsKey(page)) {
+        return 2160;
+      }
+      return 1440;
     }
+    if (page == _focusedPage) return 1440;
+    if ((doc.spread(page) - center).abs() > 1) return 0;
     return page == 0 || page == doc.pages.length - 1 ? 768 : 600;
   }
 
   void focus(int spread, {bool force = false}) {
     if (!force && center == spread) return;
+    highResolution = false;
     center = spread;
-    for (final page in pages.keys.toList()) {
-      if ((doc.spread(page) - center).abs() > 2 &&
-          pages[page]!.image.width > 144) {
-        _evict(page);
+    for (final page in _sharp.keys.toList()) {
+      final distance = (doc.spread(page) - center).abs();
+      if (distance > (_sharp[page]!.image.width > 768 ? 1 : 2)) {
+        _sharp.remove(page)!.dispose();
+        _pendingRefresh.remove(page);
+        _tiles[page]?.value = _small[page]?.image;
       }
     }
     _pump();
@@ -164,41 +332,98 @@ abstract class Deck extends ChangeNotifier {
   Future<void> _pump() async {
     if (_busy || _closed) return;
     _busy = true;
-    final failed = <int>{};
+    final failed = <(int, int)>{};
+    bool needsSharp(int i) {
+      final size = _size(i);
+      return size > 0 &&
+          !failed.contains((i, size)) &&
+          (_pendingRefresh.containsKey(i) ||
+              (pages[i]?.image.width ?? 0) < size);
+    }
+
+    bool needsSmall(int i) =>
+        !_small.containsKey(i) && !failed.contains((i, 144));
     try {
       while (!_closed) {
-        final page = doc.near(center).where((i) {
-          if (failed.contains(i)) return false;
-          final size = _size(i);
-          return size > 0 &&
-              (_invalid.contains(i) || (pages[i]?.image.width ?? 0) < size);
-        }).firstOrNull;
+        final destination = _preview;
+        final pending = destination == null
+            ? null
+            : doc
+                  .visible(destination)
+                  .firstWhereOrNull(
+                    (i) => !_sharp.containsKey(i) && needsSmall(i),
+                  );
+        if (pending == null && _onReady != null) {
+          final ready = _onReady!;
+          preview(null);
+          ready();
+          continue;
+        }
+        final focused = _focusedPage;
+        final renderFocus = focused != null && needsSharp(focused);
+        if (!renderFocus) _finishFocus();
+        final current = renderFocus
+            ? focused
+            : doc.visible(center).firstWhereOrNull(needsSharp);
+        final sharp =
+            current ??
+            (pending == null
+                ? doc
+                      .visible(center + 1)
+                      .followedBy(doc.visible(center - 1))
+                      .firstWhereOrNull(needsSharp)
+                : null);
+        final page =
+            sharp ?? pending ?? doc.near(center).firstWhereOrNull(needsSmall);
         if (page == null) break;
-        final size = _size(page);
-        _invalid.remove(page);
-        final revision = _revision;
+        final size = sharp != null ? _size(page) : 144;
+        final refresh = _pendingRefresh[page];
+        final source = doc;
         final image = await render(page, size);
-        bool expired() =>
-            _closed ||
-            revision != _revision ||
-            _invalid.contains(page) ||
-            size > _size(page);
-        if (revision != _revision) failed.clear();
-        if (expired()) {
+        if (_closed) {
+          image?.dispose();
+          break;
+        }
+        if (source != doc) {
+          failed.clear();
+          if (page >= doc.pages.length ||
+              !const DeepCollectionEquality().equals(
+                _key(source, page),
+                _key(doc, page),
+              )) {
+            image?.dispose();
+            continue;
+          }
+        }
+        if (image == null ||
+            (sharp != null &&
+                (_pendingRefresh[page] != refresh || size > _size(page)))) {
+          if (image == null) failed.add((page, size));
           image?.dispose();
           continue;
         }
-        if (image == null) {
-          failed.add(page);
-          continue;
+        if (sharp != null) {
+          _pendingRefresh.remove(page);
+          _zoomed.remove(page)?.dispose();
         }
-        pages[page]?.dispose();
-        pages[page] = Texture(image);
-        _tiles[page]?.value = image;
-        if ((doc.spread(page) - center).abs() <= 1) notifyListeners();
+        final cache = switch (size) {
+          144 => _small,
+          2160 => _zoomed,
+          _ => _sharp,
+        };
+        cache[page]?.dispose();
+        cache[page] = Texture(
+          image,
+          fullBleed: doc.pages[page]['layout'] == '1-full',
+        );
+        if (sharp != null || !_sharp.containsKey(page)) {
+          _tiles[page]?.value = image;
+          if ((doc.spread(page) - center).abs() <= 1) notifyListeners();
+        }
       }
     } finally {
       _busy = false;
+      _finishFocus();
     }
   }
 
@@ -208,7 +433,11 @@ abstract class Deck extends ChangeNotifier {
     for (final tile in _tiles.values) {
       tile.dispose();
     }
-    for (final page in pages.values) {
+    for (final page in [
+      ..._zoomed.values,
+      ..._sharp.values,
+      ..._small.values,
+    ]) {
       page.dispose();
     }
     super.dispose();

@@ -6,6 +6,9 @@ import "package:flutter_svg/flutter_svg.dart";
 import "package:material_ui/material_ui.dart";
 import "package:photos/ui/viewer/photobook/deck.dart";
 
+const pagePaper = Color(0xfffffefb);
+const bookLogo = "packages/ente_components/assets/ente_wordmark.svg";
+
 Future<ui.Image> decodePreview(
   ui.ImmutableBuffer bytes,
   int edge, {
@@ -35,33 +38,50 @@ Future<ui.Image> decodePreview(
 
 double _number(Json json, String key) => (json[key] as num).toDouble();
 
-void _photo(
+Offset constrainCrop(Offset offset, double zoom, double ratio) {
+  final x = (zoom * math.max(1, ratio) - 1) / 2;
+  final y = (zoom * math.max(1, 1 / ratio) - 1) / 2;
+  return Offset(offset.dx.clamp(-x, x), offset.dy.clamp(-y, y));
+}
+
+enum PhotoRender { page, layout, print }
+
+void drawBookPhoto(
   Canvas canvas,
   Rect frame,
   Json slot,
   ui.Image? image,
-  bool forPrint,
-) {
+  PhotoRender target, {
+  String? unavailable,
+}) {
   if (image == null) {
     canvas.drawRect(frame, Paint()..color = const Color(0xffe7e6df));
-    _text(canvas, "Photo unavailable", frame, 1.8);
+    if (unavailable != null) {
+      drawBookText(canvas, unavailable, frame, fontSize: 1.8);
+    }
     return;
   }
   final crop = slot["crop"] as Json;
   final degrees = slot["rotation"] as int;
   final swapped = degrees % 180 != 0;
-  final scale =
-      math.max(
-        frame.width / (swapped ? image.height : image.width),
-        frame.height / (swapped ? image.width : image.height),
-      ) *
-      _number(crop, "zoom");
+  final width = swapped ? image.height : image.width;
+  final height = swapped ? image.width : image.height;
+  final zoom = _number(crop, "zoom");
+  final scale = math.max(frame.width / width, frame.height / height) * zoom;
+  var offset = Offset(_number(crop, "x"), _number(crop, "y"));
+  if (target == PhotoRender.layout) {
+    offset = constrainCrop(
+      offset,
+      zoom,
+      width / height / frame.size.aspectRatio,
+    );
+  }
   canvas
     ..save()
     ..clipRect(frame)
     ..translate(
-      frame.center.dx + _number(crop, "x") * frame.width,
-      frame.center.dy + _number(crop, "y") * frame.height,
+      frame.center.dx + offset.dx * frame.width,
+      frame.center.dy + offset.dy * frame.height,
     )
     ..rotate(degrees * math.pi / 180)
     ..scale(scale)
@@ -69,47 +89,92 @@ void _photo(
       image,
       Offset(-image.width / 2, -image.height / 2),
       Paint()
-        ..filterQuality = forPrint ? FilterQuality.medium : FilterQuality.low,
+        ..filterQuality = target == PhotoRender.print
+            ? FilterQuality.medium
+            : FilterQuality.low,
     )
     ..restore();
 }
 
-void _text(
-  Canvas canvas,
-  String text,
-  Rect frame,
-  double fontSize, {
+TextStyle _bookTextStyle(
+  double size, {
   bool center = false,
   bool title = false,
 }) {
-  if (text.trim().isEmpty || frame.isEmpty) return;
   final heading = center || title;
+  return TextStyle(
+    fontSize: size,
+    height: center ? 1.2 : 1.4,
+    fontFamily: heading ? "Outfit" : "Inter",
+    package: heading ? "ente_components" : null,
+    color: heading ? const Color(0xff2a2a2a) : const Color(0xff555555),
+    fontWeight: heading ? FontWeight.w600 : FontWeight.w300,
+  );
+}
+
+double captionMargin(String field, List<Rect> frames) => field == "center"
+    ? 100
+    : frames
+          .map((f) => field == "top" ? f.top : 100 - f.bottom)
+          .reduce(math.min);
+
+Rect captionBounds(Document doc, String field, List<Rect> frames) {
+  final safe = _number(doc.data, "safe");
+  final margin = captionMargin(field, frames);
+  if (field == "center") return Rect.fromLTRB(18, safe, 82, 100 - safe);
+  return Rect.fromLTWH(
+    safe,
+    field == "top" ? safe : 100 - margin + safe,
+    100 - 2 * safe,
+    margin - 2 * safe,
+  );
+}
+
+({Rect line, bool shrunk}) drawBookText(
+  Canvas? canvas,
+  String text,
+  Rect frame, {
+  double? fontSize,
+  bool center = false,
+  bool title = false,
+  Color? highlight,
+}) {
+  final size = fontSize ?? (center || title ? 3.2 : 1.6);
+  final empty = text.trim().isEmpty;
+  if (frame.isEmpty || (empty && highlight == null && canvas != null)) {
+    return (line: Rect.zero, shrunk: false);
+  }
   final painter = TextPainter(
     text: TextSpan(
-      text: text,
-      style: TextStyle(
-        fontSize: fontSize * 10,
-        height: center ? 1.2 : 1.4,
-        fontFamily: heading ? "Outfit" : "Inter",
-        package: heading ? "ente_components" : null,
-        color: heading ? const Color(0xff2a2a2a) : const Color(0xff555555),
-        fontWeight: heading ? FontWeight.w600 : FontWeight.w300,
-      ),
+      text: empty ? "" : text,
+      style: _bookTextStyle(size * 10, center: center, title: title),
     ),
     textDirection: TextDirection.ltr,
     textAlign: TextAlign.center,
   )..layout(maxWidth: center ? frame.width * 10 : double.infinity);
-  final scale = math.min(
-    .1,
-    math.min(frame.width / painter.width, frame.height / painter.height),
+  final heightScale = math.min(.1, frame.height / painter.height);
+  final scale = math.min(heightScale, frame.width / painter.width);
+  final line = Rect.fromCenter(
+    center: frame.center,
+    width: frame.width,
+    height: math.max(size * 1.4, painter.height * scale),
   );
-  canvas
-    ..save()
-    ..translate(frame.center.dx, frame.center.dy)
-    ..scale(scale);
-  painter.paint(canvas, Offset(-painter.width / 2, -painter.height / 2));
-  canvas.restore();
+  if (canvas != null) {
+    if (highlight != null) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(line.inflate(.6), const Radius.circular(.8)),
+        Paint()..color = highlight,
+      );
+    }
+    canvas
+      ..save()
+      ..translate(frame.center.dx, frame.center.dy)
+      ..scale(scale);
+    painter.paint(canvas, Offset(-painter.width / 2, -painter.height / 2));
+    canvas.restore();
+  }
   painter.dispose();
+  return (line: line, shrunk: !empty && scale < (center ? .1 : heightScale));
 }
 
 Future<void> renderPrintPages({
@@ -136,16 +201,14 @@ Future<ui.Image> renderBookPage(
   int size,
   Future<ui.Image?> Function(int, Size) load, {
   bool forPrint = false,
+  String? unavailable,
 }) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder)
-    ..drawColor(
-      forPrint ? Colors.white : const Color(0xfffffefb),
-      BlendMode.src,
-    )
+    ..drawColor(forPrint ? Colors.white : pagePaper, BlendMode.src)
     ..scale(size / 100);
   try {
-    await _drawPage(canvas, doc, index, size, load, forPrint);
+    await _drawPage(canvas, doc, index, size, load, forPrint, unavailable);
     final picture = recorder.endRecording();
     try {
       return await picture.toImage(size, size);
@@ -164,61 +227,45 @@ Future<void> _drawPage(
   int size,
   Future<ui.Image?> Function(int, Size) load,
   bool forPrint,
+  String? unavailable,
 ) async {
   final page = doc.pages[index];
   final slots = doc.slots(index);
-  final safe = _number(doc.data, "safe");
-  if (slots.isEmpty) {
-    _text(
-      canvas,
-      page["center"] as String,
-      Rect.fromLTRB(18, safe, 82, 100 - safe),
-      3.2,
-      center: true,
-    );
-  } else {
-    final frames = doc.frames(index);
-    double top = 100, bottom = 100;
-    for (int i = 0; i < slots.length; i++) {
-      final slot = slots[i];
-      final id = doc.photoId(slot);
-      final frame = frames[i];
-      top = math.min(top, frame.top);
-      bottom = math.min(bottom, 100 - frame.bottom);
-      final rotated = (slot["rotation"] as int) % 180 != 0;
-      final target =
-          (rotated ? frame.size.flipped : frame.size) *
-          (size * _number(slot["crop"] as Json, "zoom") / 100);
-      final image = await load(id, target);
-      if (forPrint && image == null) throw MissingOriginal(index);
-      try {
-        _photo(canvas, frame, slot, image, forPrint);
-      } finally {
-        image?.dispose();
-      }
-    }
-    final heading = index == 0;
-    for (final (key, margin) in [("top", top), ("bottom", bottom)]) {
-      final bounds = Rect.fromLTWH(
-        safe,
-        key == "top" ? safe : 100 - margin + safe,
-        100 - 2 * safe,
-        margin - 2 * safe,
-      );
-      _text(
+  final frames = doc.frames(index);
+  for (int i = 0; i < slots.length; i++) {
+    final slot = slots[i];
+    final id = doc.photoId(slot);
+    final frame = frames[i];
+    final rotated = (slot["rotation"] as int) % 180 != 0;
+    final target =
+        (rotated ? frame.size.flipped : frame.size) *
+        (size * _number(slot["crop"] as Json, "zoom") / 100);
+    final image = await load(id, target);
+    if (forPrint && image == null) throw MissingOriginal(index, i);
+    try {
+      drawBookPhoto(
         canvas,
-        page[key] as String,
-        bounds,
-        heading ? 3.2 : 1.6,
-        title: heading,
+        frame,
+        slot,
+        image,
+        forPrint ? PhotoRender.print : PhotoRender.page,
+        unavailable: unavailable,
       );
+    } finally {
+      image?.dispose();
     }
   }
-  if (index == doc.pages.length - 1) {
-    final logo = await vg.loadPicture(
-      const SvgAssetLoader("packages/ente_components/assets/ente_wordmark.svg"),
-      null,
+  for (final field in doc.captionFields(index)) {
+    drawBookText(
+      canvas,
+      page[field] as String,
+      captionBounds(doc, field, frames),
+      center: field == "center",
+      title: index == 0,
     );
+  }
+  if (index == doc.pages.length - 1) {
+    final logo = await vg.loadPicture(const SvgAssetLoader(bookLogo), null);
     final frame = frameRect(doc.data["branding"] as Json);
     canvas
       ..translate(frame.left, frame.top)
@@ -235,7 +282,7 @@ Future<void> _drawPage(
 }
 
 class MissingOriginal implements Exception {
-  const MissingOriginal(this.page);
+  const MissingOriginal(this.page, this.slot);
 
-  final int page;
+  final int page, slot;
 }

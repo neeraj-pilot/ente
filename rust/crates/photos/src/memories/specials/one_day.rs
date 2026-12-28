@@ -79,7 +79,7 @@ impl Day<'_> {
             SpecialFormat::OneDay(OneDay {
                 date: self.date,
                 location: mean_location(&self.members),
-                location_name: places.base_name(&self.members),
+                location_name: places.majority_city(&self.members),
             }),
             &selector.best_over_time(photos, FRAMES)?,
             period,

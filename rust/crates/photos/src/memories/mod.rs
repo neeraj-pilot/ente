@@ -22,7 +22,7 @@ mod trips;
 mod vectors;
 mod video_end_card;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 pub use calendar::LocalDate;
@@ -38,7 +38,7 @@ pub use input::{
 pub use output::{
     BaseLocation, BaseMemory, Birthday, ClipMemoryType, Memory, MemoryBoundary, MemoryKind, OneDay,
     PeopleActivity, PeopleMemory, PeopleMemoryType, SmartMemories, Special, SpecialFormat,
-    ThenAndNow, TimeMemory, TripMemory, TripName,
+    ThenAndNow, TimeMemory, TripBook, TripMemory, TripName,
 };
 pub use request::{
     MemoryAlbums, MemoryPeople, is_junk_album_name, is_screenshot_name, memory_people,
@@ -235,6 +235,27 @@ pub fn compute_all_trip_memories(
         started.elapsed().as_millis()
     );
     memories
+}
+
+pub fn compute_trip_books(
+    files: &[MemoryFile],
+    cameras: &HashMap<i64, String>,
+    period: Period,
+    cities: Option<&dyn CityLookup>,
+) -> Vec<TripBook> {
+    let started = Instant::now();
+    let photos = photo::prepare(files);
+    let located = geo::located(&photos);
+    let places = Places::new(&located, cities);
+    let analysis = trips::v3::analyze(&photos, &located, period, &places, cities);
+    let books = trips::trip_books(&analysis, &photos, cameras, &places);
+    log::info!(
+        "computed {} trip books for {} files in {} ms",
+        books.len(),
+        files.len(),
+        started.elapsed().as_millis()
+    );
+    books
 }
 
 fn used_file_ids(memories: &[Memory]) -> HashSet<i64> {

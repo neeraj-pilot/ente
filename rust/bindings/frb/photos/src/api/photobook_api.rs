@@ -3,7 +3,7 @@ use ente_frb_lib::session::{Session, SessionError};
 pub use ente_photobook::print::PrintError;
 use ente_photobook::{
     album,
-    editor::{Book, Editor, Error, Snapshot},
+    editor::{Editor, Error, Snapshot},
     format::PRINT_EDGE,
     import, motion,
     print::{PrintInterrupt, PrintJob},
@@ -97,34 +97,34 @@ impl PhotobookEditor {
         }
     }
 
-    pub fn start(
+    pub fn open(
         &mut self,
         files: Vec<PhotobookFile>,
         cover_id: Option<i64>,
         title: String,
+        might_belong: Vec<i64>,
+        draft: Option<String>,
     ) -> String {
-        snapshot(
-            Book::from_album(
+        let draft = draft
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(|_| Error::Page);
+        snapshot(draft.and_then(|saved| {
+            self.editor.open_album(
                 files.iter().map(PhotobookFile::album_file),
                 cover_id,
                 &title,
+                &might_belong,
+                saved,
             )
-            .and_then(|book| self.editor.open(book)),
-        )
+        }))
     }
 
     pub fn print_job(&self, path: String) -> Result<PhotobookPrint, PrintError> {
         let book = self.editor.book().ok_or(PrintError::InvalidBook)?;
         let job = PrintJob::new(book, path.as_ref())?;
         Ok(PhotobookPrint { job })
-    }
-
-    pub fn restore(&mut self, draft: String) -> String {
-        snapshot(
-            serde_json::from_str(&draft)
-                .map_err(|_| Error::Page)
-                .and_then(|draft| self.editor.resume(draft)),
-        )
     }
 
     pub fn edit(&mut self, page: usize, change: String) -> String {
@@ -138,6 +138,11 @@ impl PhotobookEditor {
     pub fn history(&mut self, page: usize, redo: bool) -> String {
         snapshot(self.editor.history(redo, page))
     }
+}
+
+#[flutter_rust_bridge::frb(sync)]
+pub fn photobook_currency(country: String) -> String {
+    ente_photobook::format::currency(&country).to_owned()
 }
 
 #[flutter_rust_bridge::frb(sync)]
