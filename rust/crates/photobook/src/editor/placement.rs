@@ -96,7 +96,7 @@ impl Book {
         if page.spread {
             self.pages[i & !1..=i | 1].fill(Page::default());
         } else {
-            if i == 0 {
+            if i == 0 || page.month.is_some() {
                 page.center = std::mem::take(&mut page.top);
             }
             page.arrange(&self.photos);
@@ -112,7 +112,8 @@ impl Book {
         if page.spread {
             return Err(Error::Spread);
         }
-        if page.slots.len() + slots.len() > if i == 0 { 1 } else { 4 } {
+        let single = i == 0 || page.month.is_some();
+        if page.slots.len() + slots.len() > if single { 1 } else { 4 } {
             return Err(Error::Layout);
         }
         if page.slots.is_empty() {
@@ -120,7 +121,7 @@ impl Book {
         }
         page.slots.extend(slots);
         page.arrange(&self.photos);
-        if i == 0 && !page.top.is_empty() {
+        if single && !page.top.is_empty() {
             page.layout = "1-padded".into();
         }
         Ok(())

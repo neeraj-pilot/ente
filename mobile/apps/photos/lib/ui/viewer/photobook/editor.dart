@@ -13,11 +13,14 @@ import "package:photos/ui/viewer/photobook/album_deck.dart";
 import "package:photos/ui/viewer/photobook/book_order.dart";
 import "package:photos/ui/viewer/photobook/book_view.dart";
 import "package:photos/ui/viewer/photobook/deck.dart";
+import "package:photos/ui/viewer/photobook/editor_controls.dart";
+import "package:photos/ui/viewer/photobook/editor_sheet.dart";
 import "package:photos/ui/viewer/photobook/page_edit.dart";
+import "package:photos/ui/viewer/photobook/page_sound.dart";
 import "package:photos/ui/viewer/photobook/photo_tray.dart";
 import "package:photos/ui/viewer/photobook/print_book.dart";
+import "package:photos/ui/viewer/photobook/print_session.dart";
 import "package:photos/ui/viewer/photobook/turn.dart";
-import "package:photos/utils/share_util.dart" show shareButtonRect;
 
 const inAppPhotobook = bool.fromEnvironment("photobook-editor");
 
@@ -54,7 +57,14 @@ class _Editor extends StatefulWidget {
 
 class _EditorState extends State<_Editor> with TickerProviderStateMixin {
   late final deck = AlbumDeck(widget.source, widget.photos);
-  late final turn = TurnController(deck, this, _select, _openPage);
+  final sound = PageSound(localSettings);
+  late final turn = TurnController(
+    deck,
+    this,
+    _select,
+    _openPage,
+    onTurn: sound.play,
+  );
   late final zoom = AnimationController(
     vsync: this,
     animationBehavior: AnimationBehavior.preserve,
@@ -74,6 +84,7 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    unawaited(PrintSession.clearStalePdfs());
     unawaited(_apply(deck.open));
   }
 
@@ -88,6 +99,7 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
     zoom.dispose();
     order?.dispose();
     turn.dispose();
+    unawaited(sound.dispose());
     deck.dispose();
     super.dispose();
   }
@@ -178,40 +190,37 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
 
   Future<void> _photos([int? replace]) async {
     final s = context.strings;
-    final action = await showBottomSheetComponent<VoidCallback>(
+    final action = await showEditorSheet<VoidCallback>(
       context: context,
-      builder: (ctx) => BottomSheetComponent(
+      builder: (ctx) => EditorSheet(
         title: replace == null ? s.photos : s.photobookChooseReplacement,
-        closeTooltip: s.close,
-        content: SizedBox(
-          height: MediaQuery.sizeOf(ctx).height * .6,
-          child: PhotoTray(
-            doc: doc,
-            trip: widget.source.trip,
-            page: editing ? page : null,
-            replace: replace,
-            onPage: (i) => Navigator.pop<VoidCallback>(ctx, () => _select(i)),
-            onEdit: (change) =>
-                Navigator.pop<VoidCallback>(ctx, () => _edit(change)),
-            thumbnail: (id) => widget.photos[id] == null
-                ? const Icon(Icons.broken_image_outlined)
-                : ThumbnailWidget(
-                    widget.photos[id]!,
-                    rawThumbnail: true,
-                    thumbnailSize: thumbnailLargeSize,
-                    useRequestedThumbnailSizeForLocalCache: true,
-                    useCachedThumbnailAsPlaceholder: true,
-                  ),
-          ),
+        listHeight: replace != null || doc.classic ? .72 : .6,
+        content: PhotoTray(
+          doc: doc,
+          trip: widget.source.trip,
+          files: widget.photos,
+          page: editing || doc.classic ? page : null,
+          replace: replace,
+          onPage: (i) => Navigator.pop<VoidCallback>(ctx, () => _select(i)),
+          onEdit: (change) =>
+              Navigator.pop<VoidCallback>(ctx, () => _edit(change)),
+          thumbnail: (id) => widget.photos[id] == null
+              ? const Icon(Icons.broken_image_outlined)
+              : ThumbnailWidget(
+                  widget.photos[id]!,
+                  rawThumbnail: true,
+                  thumbnailSize: thumbnailLargeSize,
+                  useRequestedThumbnailSizeForLocalCache: true,
+                  useCachedThumbnailAsPlaceholder: true,
+                ),
         ),
       ),
     );
     if (mounted) action?.call();
   }
 
-  void _history(bool redo) {
-    unawaited(_apply(() => deck.history(page, redo: redo)));
-  }
+  Future<bool> _history(bool redo) =>
+      _apply(() => deck.history(page, redo: redo));
 
   Future<void> _title() async {
     if (busy || editing || editingTitle || printing) return;
@@ -222,7 +231,11 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
 
   Future<void> _print({bool export = false}) async {
     final job = order!;
-    job.show(shareOrigin: export ? shareButtonRect(context, null) : null);
+    if (export) {
+      unawaited(job.exportPdf());
+    } else {
+      job.show();
+    }
     final target = await showPrintBook(context, job);
     if (mounted && target != null) {
       deck.preview(doc.spread(target.page), () {
@@ -289,20 +302,18 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
           s.photobookStartOver,
           {"op": "startOver"},
         ),
-      if (editing && doc.canInsert)
+      if (editing && doc.canInsert(page))
         s.photobookAddSpread: () => _edit({"op": "insertSpread"}),
-      if (editing && doc.paired(page) && doc.canRemove)
+      if (editing && doc.canRemove(page))
         s.photobookRemoveSpread: () => _edit({"op": "removeSpread"}),
     };
-    final action = await showBottomSheetComponent<VoidCallback>(
+    final action = await showEditorSheet<VoidCallback>(
       context: context,
-      builder: (ctx) => BottomSheetComponent(
+      builder: (ctx) => EditorSheet(
         title: editing ? doc.label(page, s) : s.photobookBook,
-        closeTooltip: s.close,
-        isScrollable: true,
-        shrinkWrap: true,
         content: MenuGroupComponent(
           items: [
+            if (!editing) PageSoundSwitch(localSettings),
             for (final entry in actions.entries)
               MenuComponent(
                 title: entry.key,

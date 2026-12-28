@@ -10,6 +10,7 @@ import "package:photos/src/rust/api/photobook_api.dart";
 import "package:photos/ui/viewer/photobook/album_deck.dart";
 import "package:photos/ui/viewer/photobook/book_order.dart";
 import "package:photos/ui/viewer/photobook/deck.dart";
+import "package:photos/ui/viewer/photobook/editor_sheet.dart";
 import "package:photos/ui/viewer/photobook/page_image.dart";
 import "package:photos/ui/viewer/photobook/page_renderer.dart";
 import "package:photos/ui/viewer/photobook/print_book.dart";
@@ -119,10 +120,11 @@ Future<void> _show(
   WidgetTester tester,
   _Order order, {
   ValueChanged<PrintTarget>? jump,
+  Size size = const Size(390, 844),
 }) async {
   tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   tester.view.devicePixelRatio = 1;
-  tester.view.physicalSize = const Size(390, 844);
+  tester.view.physicalSize = size;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
     MaterialApp(
@@ -449,6 +451,102 @@ void main() {
     expect(order.stage, PrintStage.review);
   });
 
+  testWidgets(
+    "landscape pins payment and export actions while the details scroll",
+    (tester) async {
+      order.checks["empty"] = [2];
+      await _show(tester, order, size: const Size(800, 320));
+      final session = order.session;
+      session.delivery.complete(true);
+      await tester.pumpAndSettle();
+      final total = find.text("Total, delivery included");
+      final pay = find.text("Continue to payment");
+      final scroll = find.byType(SingleChildScrollView);
+      final price = tester.getRect(total);
+      final action = tester.getRect(pay.hitTestable());
+      expect(price.bottom, lessThan(action.top));
+      final summary = find.text("Lisbon");
+      final start = tester.getTopLeft(summary);
+      await tester.drag(scroll, const Offset(0, -400));
+      await tester.pumpAndSettle();
+      expect(tester.getTopLeft(summary).dy, lessThan(start.dy));
+      expect(tester.getRect(total), price);
+      expect(tester.getRect(pay), action);
+      await tester.tap(find.text("Share a PDF instead"));
+      await tester.pumpAndSettle();
+      final cancel = find.text("Cancel");
+      final bottom = tester.getCenter(cancel.hitTestable()).dy;
+      expect(find.ancestor(of: cancel, matching: scroll), findsNothing);
+      await tester.drag(scroll, const Offset(0, -200));
+      await tester.pumpAndSettle();
+      expect(tester.getCenter(cancel).dy, bottom);
+      session.generated.complete();
+      await tester.pumpAndSettle();
+      final share = find.text("Share PDF");
+      expect(tester.getCenter(share.hitTestable()).dy, bottom);
+      expect(session.shares, 0);
+      await tester.tap(share);
+      await tester.pumpAndSettle();
+      expect(session.shares, 1);
+      expect(session.generations, 1);
+    },
+  );
+
+  testWidgets("Export PDF stays above the safe edge in both orientations", (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: StringsLocalizations.localizationsDelegates,
+        theme: ComponentTheme.lightTheme(),
+        home: const Scaffold(),
+      ),
+    );
+    final context = tester.element(find.byType(Scaffold));
+    final export = order.exportPdf();
+    for (final wide in [true, false]) {
+      tester.view.physicalSize = wide
+          ? const Size(832, 384)
+          : const Size(384, 832);
+      final padding = FakeViewPadding(
+        top: 24,
+        right: wide ? 48 : 0,
+        bottom: 16,
+      );
+      tester.view.viewPadding = padding;
+      tester.view.padding = padding;
+      await tester.pumpAndSettle();
+      final sheet = showPrintBook(context, order);
+      await tester.pumpAndSettle();
+      final panel = tester.getRect(find.byType(EditorSheet));
+      if (wide) {
+        expect(panel, const Rect.fromLTWH(412, 0, 420, 384));
+      } else {
+        expect(panel.bottom, 832);
+        expect(panel.width, 384);
+        expect(panel.top, greaterThan(24));
+      }
+      final cancel = find.ancestor(
+        of: find.text("Cancel"),
+        matching: find.byType(ButtonComponent),
+      );
+      expect(cancel.hitTestable(), findsOneWidget);
+      final rect = tester.getRect(cancel);
+      expect(rect.height, greaterThanOrEqualTo(44));
+      expect(rect.right, lessThanOrEqualTo(panel.right - padding.right));
+      expect(rect.bottom, lessThan(panel.bottom - padding.bottom));
+      await tester.tap(find.byTooltip("Close"));
+      await tester.pumpAndSettle();
+      await sheet;
+    }
+    order.session.generated.complete();
+    await export;
+    expect(order.session.shares, 0);
+    expect(order.hasUnseenResult, isTrue);
+  });
+
   testWidgets("PDF sharing interrupts the delivery check and never uploads", (
     tester,
   ) async {
@@ -460,13 +558,24 @@ void main() {
     final session = order.session;
     session.generated.complete();
     await tester.pumpAndSettle();
-    expect(session.shares, 1);
+    expect(session.shares, 0);
+    expect(order.stage, PrintStage.pdfReady);
+    expect(find.text("Your PDF is ready to share."), findsOneWidget);
+    expect(find.text("Done"), findsNothing);
+    expect(_buttonVariant(tester, "Share PDF"), ButtonComponentVariant.primary);
     expect(find.text("Share the PDF"), findsNothing);
     expect(session.checkouts, 0);
     expect(session.destination, isNull);
+    session.sharing = Completer<bool>()..complete(false);
+    await tester.tap(find.text("Share PDF"));
+    await tester.pumpAndSettle();
+    expect(session.shares, 1);
+    expect(find.textContaining("Couldn’t share the PDF"), findsOneWidget);
+    session.sharing = null;
     await tester.tap(find.text("Share PDF"));
     await tester.pumpAndSettle();
     expect(session.shares, 2);
+    expect(find.textContaining("Couldn’t share the PDF"), findsNothing);
     expect(session.generations, 1);
     await tester.tap(find.byTooltip("Close"));
     await tester.pumpAndSettle();
@@ -506,7 +615,7 @@ void main() {
         tester.binding.handleAppLifecycleStateChanged(
           AppLifecycleState.resumed,
         );
-        final running = order.share(Rect.zero);
+        final running = order.exportPdf();
         final session = order.session;
         order.deck.reading = true;
         await tester.pumpWidget(
@@ -617,7 +726,7 @@ void main() {
     });
   }
 
-  testWidgets("order after a background PDF export opens a fresh review", (
+  testWidgets("a closed export waits on the bar until Share PDF is tapped", (
     tester,
   ) async {
     await _show(tester, order);
@@ -629,13 +738,44 @@ void main() {
     expect(export.closed, isFalse);
     export.generated.complete();
     await tester.pumpAndSettle();
+    expect(export.shares, 0);
+    expect(order.hasUnseenResult, isTrue);
+    await tester.tap(find.text("PDF ready"));
+    await tester.pumpAndSettle();
+    expect(export.shares, 0);
+    expect(order.hasUnseenResult, isFalse);
+    await tester.tap(find.text("Share PDF"));
+    await tester.pumpAndSettle();
     expect(export.shares, 1);
+    expect(export.generations, 1);
+    await tester.tapAt(const Offset(90, 70));
+    await tester.pumpAndSettle();
+    expect(export.closed, isTrue);
     await tester.tap(find.text("Order"));
     await tester.pump();
-    expect(export.closed, isTrue);
     order.session.delivery.complete(true);
     await tester.pumpAndSettle();
     expect(find.text("Order your book"), findsOneWidget);
+  });
+
+  testWidgets("closing while sharing releases the PDF once sharing returns", (
+    tester,
+  ) async {
+    await _show(tester, order);
+    await tester.tap(find.text("Share a PDF instead"));
+    final session = order.session;
+    session.generated.complete();
+    await tester.pumpAndSettle();
+    session.sharing = Completer<bool>();
+    await tester.tap(find.text("Share PDF"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip("Close"));
+    await tester.pumpAndSettle();
+    expect(session.closed, isFalse);
+    session.sharing!.complete(true);
+    await tester.pumpAndSettle();
+    expect(session.closed, isTrue);
+    expect(order.stage, PrintStage.review);
   });
 
   testWidgets("choosing a destination explains why payment is disabled", (
@@ -688,7 +828,7 @@ void main() {
       expect(await leave, result == PrintStage.review);
       expect(find.text("Stop preparing your book?"), findsNothing);
       expect(order.stage, result);
-      expect(session.shares, result == PrintStage.pdfReady ? 1 : 0);
+      expect(session.shares, 0);
       expect(session.opened.length, result == PrintStage.opened ? 1 : 0);
     });
   }

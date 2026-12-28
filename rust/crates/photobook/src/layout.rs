@@ -56,7 +56,7 @@ pub fn best_variant(photos: &[Photo]) -> &'static str {
 
 const CYCLE: [usize; 8] = [2, 3, 1, 4, 2, 3, 1, 2];
 
-fn group_size(page: usize) -> usize {
+pub(crate) fn group_size(page: usize) -> usize {
     CYCLE[page % CYCLE.len()]
 }
 
@@ -84,7 +84,7 @@ pub fn ordered_indices(photos: &[Photo]) -> Vec<usize> {
     indices
 }
 
-const BURST_GAP_MS: u64 = 2_000;
+pub(crate) const BURST_GAP_MS: u64 = 2_000;
 
 fn collapse_bursts(photos: &[Photo], indices: &[usize]) -> (Vec<usize>, Vec<usize>) {
     let mut kept = Vec::new();
@@ -141,6 +141,15 @@ pub fn selected_indices(photos: &[Photo]) -> Vec<usize> {
         kept.sort_unstable();
         return kept.into_iter().map(|pos| indices[pos]).collect();
     }
+    sample_over_time(photos, &indices, kept, limit)
+}
+
+pub(crate) fn sample_over_time(
+    photos: &[Photo],
+    indices: &[usize],
+    kept: Vec<usize>,
+    limit: usize,
+) -> Vec<usize> {
     let start = photos[indices[kept[0]]].date_taken_ms;
     let end = photos[indices[kept[kept.len() - 1]]].date_taken_ms;
     let span = end.abs_diff(start);

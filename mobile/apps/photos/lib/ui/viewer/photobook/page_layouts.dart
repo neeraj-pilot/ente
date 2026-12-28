@@ -1,4 +1,5 @@
 import "dart:async";
+import "dart:math" as math;
 import "dart:ui" as ui;
 
 import "package:ente_components/ente_components.dart";
@@ -16,6 +17,7 @@ class PageLayouts extends StatefulWidget {
     required this.page,
     required this.layouts,
     required this.onChoose,
+    this.grid = false,
     super.key,
   });
 
@@ -24,6 +26,7 @@ class PageLayouts extends StatefulWidget {
   final int page;
   final List<Json> layouts;
   final ValueChanged<String> onChoose;
+  final bool grid;
 
   @override
   State<PageLayouts> createState() => _PageLayoutsState();
@@ -31,13 +34,16 @@ class PageLayouts extends StatefulWidget {
 
 class _PageLayoutsState extends State<PageLayouts> {
   static const extent = 72.0;
+  int columns = 1;
   late PageLayouts shown = widget;
   late List<int> ids;
   List<ui.Image?> images = [];
   int get current => shown.layouts.indexWhere(
     (layout) => layout["key"] == shown.doc.pages[shown.page]["layout"],
   );
-  late final scroll = ScrollController(initialScrollOffset: current * extent);
+  late final scroll = ScrollController(
+    initialScrollOffset: widget.grid ? 0 : current * extent,
+  );
 
   @override
   void initState() {
@@ -58,7 +64,7 @@ class _PageLayoutsState extends State<PageLayouts> {
       image?.dispose();
     }
     images = loaded;
-    setState(_show);
+    setState(() => _show(loaded: true));
   }
 
   @override
@@ -72,18 +78,18 @@ class _PageLayoutsState extends State<PageLayouts> {
     }
   }
 
-  void _show() {
+  void _show({bool loaded = false}) {
     final previous = current;
     shown = widget;
-    if (previous == current) return;
+    if (previous == current && !(loaded && widget.grid)) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && scroll.hasClients) _reveal();
     });
   }
 
   void _reveal() {
-    final start = extent * current;
-    final end = start + extent - scroll.position.viewportDimension;
+    final start = extent * (current ~/ columns);
+    final end = start + extent - Spacing.sm - scroll.position.viewportDimension;
     if (scroll.offset > start || scroll.offset < end) {
       final offset = scroll.offset > start ? start : end;
       if (MediaQuery.disableAnimationsOf(context)) {
@@ -125,59 +131,79 @@ class _PageLayoutsState extends State<PageLayouts> {
     final colors = context.componentColors;
     final s = context.strings;
     final index = current;
+    Widget choice(int i) {
+      final layout = shown.layouts[i];
+      return Semantics(
+        button: true,
+        selected: i == index,
+        label: s.photobookLayoutNumber(number: i + 1),
+        child: GestureDetector(
+          onTap: shown == widget
+              ? () => widget.onChoose(layout["key"] as String)
+              : null,
+          child: Container(
+            width: 64,
+            height: 64,
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(Radii.md),
+              border: Border.all(
+                color: i == index ? colors.green : colors.strokeFaint,
+                width: i == index ? 2 : 1,
+              ),
+            ),
+            child: CustomPaint(
+              painter: _LayoutPainter(
+                (layout["frames"] as List).cast<Json>(),
+                shown.doc.slots(shown.page),
+                images,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: Spacing.lg),
+          padding: EdgeInsets.symmetric(
+            horizontal: widget.grid ? 0 : Spacing.lg,
+          ),
           child: Text(
             s.layout,
             style: TextStyles.mini.copyWith(color: colors.textLight),
           ),
         ),
         const SizedBox(height: Spacing.sm),
-        SizedBox(
-          height: 64,
-          child: ListView.builder(
+        if (widget.grid)
+          Expanded(
+            child: LayoutBuilder(
+              builder: (_, box) {
+                columns = math.max(1, (box.maxWidth + Spacing.sm) ~/ extent);
+                return SingleChildScrollView(
+                  controller: scroll,
+                  child: Wrap(
+                    spacing: Spacing.sm,
+                    runSpacing: Spacing.sm,
+                    children: List.generate(shown.layouts.length, choice),
+                  ),
+                );
+              },
+            ),
+          )
+        else
+          SingleChildScrollView(
             controller: scroll,
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.symmetric(horizontal: Spacing.lg),
-            itemExtent: extent,
-            itemCount: shown.layouts.length,
-            itemBuilder: (context, i) {
-              final layout = shown.layouts[i];
-              return Semantics(
-                button: true,
-                selected: i == index,
-                label: s.photobookLayoutNumber(number: i + 1),
-                child: GestureDetector(
-                  onTap: shown == widget
-                      ? () => widget.onChoose(layout["key"] as String)
-                      : null,
-                  child: Container(
-                    margin: const EdgeInsets.only(right: Spacing.sm),
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(Radii.md),
-                      border: Border.all(
-                        color: i == index ? colors.green : colors.strokeFaint,
-                        width: i == index ? 2 : 1,
-                      ),
-                    ),
-                    child: CustomPaint(
-                      painter: _LayoutPainter(
-                        (layout["frames"] as List).cast<Json>(),
-                        shown.doc.slots(shown.page),
-                        images,
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
+            child: Row(
+              spacing: Spacing.sm,
+              children: List.generate(shown.layouts.length, choice),
+            ),
           ),
-        ),
       ],
     );
   }

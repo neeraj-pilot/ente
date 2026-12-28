@@ -5,6 +5,7 @@ import "package:material_ui/material_ui.dart";
 import "package:photos/src/rust/api/photobook_api.dart";
 import "package:photos/ui/viewer/photobook/book_order.dart";
 import "package:photos/ui/viewer/photobook/editor_controls.dart";
+import "package:photos/ui/viewer/photobook/editor_sheet.dart";
 import "package:photos/ui/viewer/photobook/page_image.dart";
 import "package:photos/utils/share_util.dart" show shareButtonRect;
 
@@ -68,12 +69,12 @@ Future<PrintTarget?> showPrintBook(
 ) async {
   order.sheetOpen = true;
   try {
-    return await showBottomSheetComponent<PrintTarget>(
+    return await showEditorSheet<PrintTarget>(
       context: context,
       builder: (_) => PrintBook(order),
     );
   } finally {
-    order.sheetOpen = false;
+    order.closeSheet();
   }
 }
 
@@ -161,19 +162,18 @@ class PrintBook extends StatelessWidget {
           if (context.mounted) order.markResultSeen();
         });
       }
-      return BottomSheetComponent(
+      return EditorSheet(
         title: order.exporting
             ? s.photobookExportPdf
             : order.running && order.stage != PrintStage.sharing
             ? s.photobookPreparing
             : s.photobookOrderTitle,
-        padding: const EdgeInsets.all(Spacing.lg),
-        closeTooltip: s.close,
-        onClose: order.exporting && !order.running ? order.reset : null,
-        isScrollable: true,
-        shrinkWrap: true,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
         content: review ? _Review(order) : _Preparation(order),
+        footer: MediaQuery.orientationOf(context) == Orientation.portrait
+            ? null
+            : review
+            ? _Payment(order)
+            : _PrintActions(order),
       );
     },
   );
@@ -573,7 +573,51 @@ class _Review extends StatelessWidget {
             ],
           ),
         ),
-        const SizedBox(height: Spacing.xl),
+        if (MediaQuery.orientationOf(context) == Orientation.portrait) ...[
+          const SizedBox(height: Spacing.xl),
+          _Payment(order),
+        ],
+        const SizedBox(height: Spacing.md),
+        IndexedStack(
+          alignment: Alignment.center,
+          index: order.delivery.index,
+          children: [
+            for (final state in Delivery.values)
+              Text(
+                paymentHint(state),
+                textAlign: TextAlign.center,
+                style: TextStyles.mini.copyWith(color: colors.textLight),
+              ),
+          ],
+        ),
+        TextButton(
+          onPressed: order.exportPdf,
+          child: Text(
+            s.photobookShareInstead,
+            style: TextStyles.mini.copyWith(
+              color: Theme.of(context).brightness == Brightness.dark
+                  ? colors.green
+                  : colors.greenDark,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _Payment extends StatelessWidget {
+  const _Payment(this.order);
+  final BookOrder order;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.strings;
+    final colors = context.componentColors;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         Row(
           children: [
             Expanded(
@@ -595,30 +639,6 @@ class _Review extends StatelessWidget {
           isDisabled: !order.canOrder,
           shouldSurfaceExecutionStates: false,
         ),
-        const SizedBox(height: Spacing.md),
-        IndexedStack(
-          alignment: Alignment.center,
-          index: order.delivery.index,
-          children: [
-            for (final state in Delivery.values)
-              Text(
-                paymentHint(state),
-                textAlign: TextAlign.center,
-                style: TextStyles.mini.copyWith(color: colors.textLight),
-              ),
-          ],
-        ),
-        TextButton(
-          onPressed: () => order.share(shareButtonRect(context, null)),
-          child: Text(
-            s.photobookShareInstead,
-            style: TextStyles.mini.copyWith(
-              color: Theme.of(context).brightness == Brightness.dark
-                  ? colors.green
-                  : colors.greenDark,
-            ),
-          ),
-        ),
       ],
     );
   }
@@ -638,7 +658,6 @@ String _failure(BookOrder order, StringsLocalizations s) {
     PrintError.encoding => s.photobookEncodingError,
     PrintError.tooLarge => s.photobookTooLarge,
     PrintError.rejected => s.photobookRejected,
-    null when order.sharingFailed => s.photobookShareError,
     null when order.openingFailed => s.photobookBrowserError,
     null => s.photobookFailed,
     PrintError.cancelled => s.photobookStopping,
@@ -653,6 +672,7 @@ class _Preparation extends StatelessWidget {
   Widget build(BuildContext context) {
     final colors = context.componentColors;
     final s = context.strings;
+    final wide = MediaQuery.orientationOf(context) == Orientation.landscape;
     final status = order.cancelling
         ? s.photobookStopping
         : switch (order.stage) {
@@ -682,7 +702,7 @@ class _Preparation extends StatelessWidget {
       children: [
         Center(
           child: SizedBox.square(
-            dimension: 144,
+            dimension: wide ? 100 : 144,
             child: Stack(
               alignment: Alignment.center,
               children: [
@@ -695,12 +715,12 @@ class _Preparation extends StatelessWidget {
                       backgroundColor: colors.strokeDark,
                     ),
                   ),
-                _Cover(order, 104),
+                _Cover(order, wide ? 72 : 104),
               ],
             ),
           ),
         ),
-        const SizedBox(height: Spacing.xl),
+        SizedBox(height: wide ? Spacing.md : Spacing.xl),
         Text(
           status,
           textAlign: TextAlign.center,
@@ -715,9 +735,43 @@ class _Preparation extends StatelessWidget {
             style: TextStyles.mini.copyWith(color: colors.textLight),
           ),
         ],
-        const SizedBox(height: Spacing.xl),
+        if (!order.running && order.copyFailed)
+          Text(
+            s.photobookShareError,
+            textAlign: TextAlign.center,
+            style: TextStyles.mini.copyWith(color: colors.warning),
+          ),
+        if (!wide) ...[
+          const SizedBox(height: Spacing.xl),
+          _PrintActions(order),
+        ],
+      ],
+    );
+  }
+}
+
+class _PrintActions extends StatelessWidget {
+  const _PrintActions(this.order);
+  final BookOrder order;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.strings;
+    Future<void> share() => order.shareCopy(shareButtonRect(context, null));
+    if (order.stage == PrintStage.pdfReady) {
+      return ButtonComponent(
+        label: s.photobookSharePdf,
+        onTap: share,
+        shouldSurfaceExecutionStates: false,
+      );
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         if (order.running)
           ButtonComponent(
+            key: const ValueKey("cancel"),
             label: s.cancel,
             variant: ButtonComponentVariant.secondary,
             isDisabled: order.cancelling,
@@ -738,7 +792,6 @@ class _Preparation extends StatelessWidget {
             label: switch (order.stage) {
               PrintStage.paymentReady => s.photobookOpenPayment,
               PrintStage.opened => s.photobookReopen,
-              PrintStage.pdfReady => s.photobookSharePdf,
               _ => order.resumable ? s.photobookResume : s.retry,
             },
             variant: order.unavailable == null
@@ -747,18 +800,8 @@ class _Preparation extends StatelessWidget {
             onTap: order.retry,
             shouldSurfaceExecutionStates: false,
           ),
-          if (order.canShareCopy) ...[
-            TextButton(
-              onPressed: () => order.shareCopy(shareButtonRect(context, null)),
-              child: Text(s.photobookShareOrderPdf),
-            ),
-            if (order.copyFailed)
-              Text(
-                s.photobookShareError,
-                textAlign: TextAlign.center,
-                style: TextStyles.mini.copyWith(color: colors.warning),
-              ),
-          ],
+          if (order.canShareCopy)
+            TextButton(onPressed: share, child: Text(s.photobookShareOrderPdf)),
           const SizedBox(height: Spacing.sm),
           ButtonComponent(
             label: s.done,

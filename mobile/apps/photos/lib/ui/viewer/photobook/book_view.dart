@@ -11,6 +11,8 @@ import "package:photos/ui/viewer/photobook/book_order.dart";
 import "package:photos/ui/viewer/photobook/book_scrubber.dart";
 import "package:photos/ui/viewer/photobook/deck.dart";
 import "package:photos/ui/viewer/photobook/editor_controls.dart";
+import "package:photos/ui/viewer/photobook/editor_sheet.dart";
+import "package:photos/ui/viewer/photobook/month_pages.dart";
 import "package:photos/ui/viewer/photobook/print_book.dart";
 import "package:photos/ui/viewer/photobook/turn.dart";
 
@@ -72,7 +74,7 @@ class BookView extends StatelessWidget {
 
   final BookOrder order;
   final VoidCallback? onOrder;
-  final ValueChanged<bool>? onHistory;
+  final Future<bool> Function(bool)? onHistory;
   final VoidCallback onTitle;
   final TurnController turn;
   final int page;
@@ -86,16 +88,20 @@ class BookView extends StatelessWidget {
     final doc = deck.doc;
     final spread = doc.spread(page);
     final s = context.strings;
-    final chosen = await showBottomSheetComponent<int>(
+    final chosen = await showEditorSheet<int>(
       context: context,
-      builder: (context) => BottomSheetComponent(
-        title: s.photobookAllPages,
-        closeTooltip: s.close,
-        content: SizedBox(
-          height: MediaQuery.sizeOf(context).height * .69,
-          child: AllPages(deck: deck, initialSpread: spread, edit: edit),
-        ),
-      ),
+      builder: (context) => doc.classic
+          ? MonthPages(
+              deck: deck,
+              initialSpread: spread,
+              edit: edit,
+              undo: () => onHistory!(false),
+            )
+          : EditorSheet(
+              title: s.photobookAllPages,
+              listHeight: .69,
+              content: AllPages(deck: deck, initialSpread: spread, edit: edit),
+            ),
     );
     if (chosen != null && context.mounted) turn.onSelect(chosen);
   }
@@ -117,7 +123,9 @@ class BookView extends StatelessWidget {
           EditorTool(
             s.photobookAllPages,
             HugeIcons.strokeRoundedGridView,
-            order.running ? null : () => _allPages(context),
+            order.running || (turn.deck.doc.classic && onHistory == null)
+                ? null
+                : () => _allPages(context),
           ),
           EditorTool(
             s.more,
@@ -167,6 +175,22 @@ class BookView extends StatelessWidget {
           ignoring: reading,
           child: Opacity(opacity: 1 - preview, child: child),
         );
+        final doc = turn.deck.doc;
+        final showYearHint = doc.classic && page == 0 && !reading && !printing;
+        Widget hint(String label) => FadeTransition(
+          opacity: turn.bookOpacity,
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            style: TextStyles.mini.copyWith(
+              color: context.componentColors.textLight,
+            ),
+          ),
+        );
+        String yearHint() => s.photobookYearHint(
+          used: doc.placed.length,
+          total: doc.placed.length + doc.unused.length,
+        );
         Widget landscape() {
           final title = EditorTitle(
             order.deck,
@@ -179,6 +203,7 @@ class BookView extends StatelessWidget {
                 SizedBox(height: 44 * (1 - preview), child: working(title)),
               Expanded(child: book),
               scrubber,
+              if (showYearHint) hint(yearHint()),
             ],
           );
           final right = Column(
@@ -215,10 +240,12 @@ class BookView extends StatelessWidget {
         }
 
         Widget portrait() {
-          final hint = printing
+          final label = printing
               ? s.photobookPausedHint
               : reading
               ? s.photobookPreviewHint
+              : showYearHint
+              ? yearHint()
               : s.photobookTurnHint;
           final tools = Padding(
             padding: EdgeInsets.fromLTRB(
@@ -249,16 +276,18 @@ class BookView extends StatelessWidget {
               LayoutId(id: _Part.book, child: book),
               LayoutId(
                 id: _Part.hint,
-                child: FadeTransition(
-                  opacity: turn.bookOpacity,
-                  child: Text(
-                    hint,
-                    textAlign: TextAlign.center,
-                    style: TextStyles.mini.copyWith(
-                      color: context.componentColors.textLight,
-                    ),
-                  ),
-                ),
+                child: doc.classic && !reading
+                    ? Container(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        padding: const EdgeInsets.fromLTRB(
+                          Spacing.lg,
+                          Spacing.md,
+                          Spacing.lg,
+                          0,
+                        ),
+                        child: hint(label),
+                      )
+                    : hint(label),
               ),
               LayoutId(id: _Part.tools, child: tools),
               if (job || reading)

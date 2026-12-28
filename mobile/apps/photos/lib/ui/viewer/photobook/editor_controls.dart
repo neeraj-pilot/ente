@@ -2,7 +2,36 @@ import "package:ente_components/ente_components.dart";
 import "package:ente_components/hugeicons.dart";
 import "package:ente_strings/ente_strings.dart";
 import "package:material_ui/material_ui.dart";
+import "package:photos/settings/local_settings.dart";
 import "package:photos/ui/viewer/photobook/album_deck.dart";
+
+class PageSoundSwitch extends StatelessWidget {
+  const PageSoundSwitch(this.settings, {super.key});
+
+  final LocalSettings settings;
+
+  @override
+  Widget build(BuildContext context) => MergeSemantics(
+    child: StatefulBuilder(
+      builder: (context, setState) {
+        Future<void> toggle() async {
+          await settings.setPhotobookPageSound(!settings.photobookPageSound);
+          if (context.mounted) setState(() {});
+        }
+
+        return MenuComponent(
+          title: context.strings.photobookPageSound,
+          onTap: toggle,
+          trailing: ToggleSwitchComponent.async(
+            value: () => settings.photobookPageSound,
+            onChanged: toggle,
+            showStateIcon: false,
+          ),
+        );
+      },
+    ),
+  );
+}
 
 class EditorHeader extends StatelessWidget {
   const EditorHeader({
@@ -61,16 +90,18 @@ class EditorHeader extends StatelessWidget {
         ),
     ];
     if (rail) {
-      return Column(
-        children: [
-          close,
-          const Spacer(),
-          if (preview < 1)
-            Opacity(
-              opacity: 1 - preview,
-              child: Column(spacing: Spacing.sm, children: history),
-            ),
-        ],
+      return LayoutBuilder(
+        builder: (_, box) => Column(
+          children: [
+            if (box.maxHeight >= 44) close,
+            const Spacer(),
+            if (preview < 1 && box.maxHeight >= 3 * 44 + Spacing.sm)
+              Opacity(
+                opacity: 1 - preview,
+                child: Column(spacing: Spacing.sm, children: history),
+              ),
+          ],
+        ),
       );
     }
     return LayoutBuilder(
@@ -172,8 +203,12 @@ class EditorTitle extends StatelessWidget {
             return Center(
               child: Text.rich(
                 TextSpan(
-                  text: title,
-                  children: [TextSpan(text: " · $label", style: style)],
+                  text: page == null ? title : deck.doc.label(page!, s),
+                  children: [
+                    if (page != null && (moving || status != BookStatus.saved))
+                      TextSpan(text: " · $title", style: style),
+                    TextSpan(text: " · $label", style: style),
+                  ],
                 ),
                 style: TextStyles.mini.copyWith(
                   color: colors.textBase,
@@ -248,13 +283,16 @@ class EditorTool extends StatelessWidget {
               children: [
                 Badge(
                   isLabelVisible: (count ?? 0) > 0,
-                  offset: const Offset(9, -6),
+                  alignment: Alignment.topRight,
+                  offset: const Offset(16, -6),
                   textColor: Colors.white,
                   textStyle: TextStyles.mini.copyWith(
                     decoration: TextDecoration.none,
                   ),
                   backgroundColor: context.componentColors.greenDark,
-                  label: count == null ? null : Text(count.toString()),
+                  label: count == null
+                      ? null
+                      : Text(count! > 99 ? "99+" : "$count"),
                   child: HugeIcon(icon: icon, size: 19, color: ink),
                 ),
                 const SizedBox(height: 4),

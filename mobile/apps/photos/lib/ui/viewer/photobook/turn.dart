@@ -100,7 +100,13 @@ class BookZoom {
 }
 
 class TurnController extends ChangeNotifier {
-  TurnController(this.deck, TickerProvider vsync, this.onSelect, this.onTap) {
+  TurnController(
+    this.deck,
+    TickerProvider vsync,
+    this.onSelect,
+    this.onTap, {
+    this.onTurn,
+  }) {
     ticker = vsync.createTicker(_tick);
     bookOpacity = AnimationController(
       vsync: vsync,
@@ -117,6 +123,7 @@ class TurnController extends ChangeNotifier {
   final stageKey = GlobalKey();
   final ValueChanged<int> onSelect;
   final ValueChanged<int> onTap;
+  final VoidCallback? onTurn;
   final mesh = _Mesh();
   final fold = pageFold.createShader(const Rect.fromLTWH(0, 0, 1, 1));
   final shadow = ui.Gradient.linear(Offset.zero, const Offset(1, 0), const [
@@ -308,8 +315,9 @@ class TurnController extends ChangeNotifier {
     settleZoom(thenTurnTo: (from + delta).clamp(0, last));
   }
 
-  void _animate(int spread, double speed) {
+  void _animate(int spread, double speed, {bool cancelled = false}) {
     ticker.stop();
+    final previous = target.value;
     target.value = spread.clamp(0, last);
     _start = position;
     _speed = speed;
@@ -318,6 +326,7 @@ class TurnController extends ChangeNotifier {
       onSelect(deck.doc.pageAt(target.value));
     } else {
       ticker.start();
+      if (!cancelled && previous != target.value) onTurn?.call();
     }
   }
 
@@ -449,7 +458,7 @@ class TurnController extends ChangeNotifier {
     if (position == _start) position = _drag;
     if (event is PointerCancelEvent) {
       if (magnification.scale > 1) return;
-      return _animate(position.round(), 0);
+      return _animate(position.round(), 0, cancelled: true);
     }
     final point = event.localPosition;
     if ((point - _down).distance < 7) {

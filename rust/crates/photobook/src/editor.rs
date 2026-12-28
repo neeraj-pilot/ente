@@ -11,7 +11,9 @@ use unicode_properties::UnicodeEmoji;
 
 mod placement;
 mod print_check;
+mod year;
 pub use print_check::PrintCheck;
+pub use year::{MonthChange, MonthSummary, YearPhoto, YearSource};
 
 const BACK_COVER_LOGO: Frame = {
     let height = 3.1;
@@ -128,6 +130,10 @@ impl Slot {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Page {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub month: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automatic: Option<bool>,
     pub layout: String,
     pub slots: Vec<Slot>,
     pub top: String,
@@ -171,9 +177,9 @@ impl Page {
     fn normalize(&mut self, images: &[Image], cover: bool) -> Result<()> {
         let layout = variant(&self.layout);
         if self.slots.len() != layout.map_or(0, |v| v.frames.len())
-            || (cover && self.slots.len() > 1)
+            || ((cover || self.month.is_some()) && self.slots.len() > 1)
             || self.slots.len() > 4
-            || (!cover && layout.is_some_and(|v| v.cover_only))
+            || (!cover && self.month.is_none() && layout.is_some_and(|v| v.cover_only))
         {
             return Err(Error::Layout);
         }
@@ -181,6 +187,12 @@ impl Page {
             self.top.clear();
             self.bottom.clear();
         } else {
+            if self.month.is_some()
+                && self.layout != "1-padded"
+                && (!self.top.is_empty() || !self.bottom.is_empty())
+            {
+                return Err(Error::Layout);
+            }
             self.center.clear();
         }
         if let Some(v) = layout {
@@ -204,6 +216,8 @@ impl Page {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Book {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    year: Option<year::Year>,
     pub title: String,
     #[serde(default)]
     custom_cover_title: bool,
@@ -280,6 +294,9 @@ pub enum Edit {
     AddPages {
         photos: Vec<String>,
     },
+    ResizeMonth {
+        change: MonthChange,
+    },
     MoveSpread {
         to: usize,
     },
@@ -316,6 +333,7 @@ impl Book {
         let selected: Vec<_> = indices.iter().map(|&i| photos[i]).collect();
         let title = normalized_title(title);
         let mut book = Self {
+            year: None,
             title: spine_title(title).unwrap_or_default().to_owned(),
             custom_cover_title: false,
             photos: selected
@@ -335,6 +353,9 @@ impl Book {
     }
 
     fn regroup(&mut self, source: &Source) {
+        if self.year.is_some() {
+            return self.regroup_months();
+        }
         let photos: Vec<_> = self.photos.iter().map(Image::photo).collect();
         let cover = self.pages[0].clone();
         let photo = cover.slots.first().map(|s| s.photo);
@@ -361,6 +382,7 @@ impl Book {
         if !self.pages[n - 1].slots.is_empty() {
             return Err(Error::Cover);
         }
+        self.validate_months()?;
         for (i, p) in self.pages.iter_mut().enumerate() {
             p.normalize(&self.photos, i == 0)?;
         }
@@ -451,11 +473,18 @@ impl Book {
                 if page.slots.is_empty() {
                     page.center = center;
                 } else {
-                    if (!top.is_empty() || !bottom.is_empty()) && page.layout == "1-full" {
+                    if (!top.is_empty() || !bottom.is_empty())
+                        && (page.layout == "1-full" || page.month.is_some())
+                    {
                         if page.spread {
                             return Err(Error::Spread);
                         }
-                        page.layout = if i == 0 { "1-padded" } else { "1-moderate" }.to_owned();
+                        page.layout = if i == 0 || page.month.is_some() {
+                            "1-padded"
+                        } else {
+                            "1-moderate"
+                        }
+                        .to_owned();
                     }
                     page.top = top;
                     page.bottom = bottom;
@@ -516,22 +545,41 @@ impl Book {
             }
             Edit::AddPages { photos } => {
                 let slots = self.unused_slots(source, photos)?;
-                let photos: Vec<_> = self.photos.iter().map(Image::photo).collect();
-                let indices: Vec<_> = slots.iter().map(|s| s.photo).collect();
-                let pages = layout::interior_pages(&photos, &indices)
-                    .into_iter()
-                    .map(Page::from)
-                    .collect();
-                focus = self.insert_spreads(i, pages)?;
+                focus = if self.year.is_some() {
+                    self.add_month_pages(source, slots)?
+                } else {
+                    let photos: Vec<_> = self.photos.iter().map(Image::photo).collect();
+                    let indices: Vec<_> = slots.iter().map(|s| s.photo).collect();
+                    let pages = layout::interior_pages(&photos, &indices)
+                        .into_iter()
+                        .map(Page::from)
+                        .collect();
+                    self.insert_spreads(i, pages)?
+                };
+            }
+            Edit::ResizeMonth { change } => focus = self.resize_month(source, i, change)?,
+            Edit::MoveSpread { .. } | Edit::Insert { .. } | Edit::Delete if self.year.is_some() => {
+                return Err(Error::Page);
             }
             Edit::MoveSpread { to } => focus = self.move_spread(i, to)?,
-            Edit::InsertSpread => focus = self.insert_spreads(i, vec![Page::default(); 2])?,
+            Edit::InsertSpread => {
+                if self.year.is_some() && !self.in_month(i) {
+                    return Err(Error::Page);
+                }
+                focus = self.insert_spreads(i, vec![Page::default(); 2])?;
+                if self.year.is_some() {
+                    self.pages[focus].automatic = Some(false);
+                }
+            }
             Edit::RemoveSpread => {
                 let start = self.pair_start(i)?;
-                if self.pages.len() == MIN_PAGES {
+                if self.year.is_some() {
+                    self.remove_month_spread(start)?;
+                } else if self.pages.len() == MIN_PAGES {
                     return Err(Error::Required);
+                } else {
+                    self.pages.drain(start..start + 2);
                 }
-                self.pages.drain(start..start + 2);
                 focus = start;
             }
             Edit::StartOver => {
@@ -597,7 +645,9 @@ impl Book {
                         && let Some(value) = captions.get(&self.photos[slot.photo].id)
                         && !value.trim().is_empty()
                     {
-                        if page.layout == "1-full" {
+                        if page.month.is_some() {
+                            page.layout = "1-padded".into();
+                        } else if page.layout == "1-full" {
                             page.layout = "1-moderate".into();
                         }
                         page.bottom = value.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -622,6 +672,7 @@ pub struct Draft {
 
 #[derive(Default)]
 struct Source {
+    year: Option<year::Library>,
     photos: Vec<Image>,
     initial: Option<Book>,
 }
@@ -629,6 +680,7 @@ struct Source {
 impl Source {
     fn from_book(book: &Book) -> Self {
         Self {
+            year: None,
             photos: book.photos.clone(),
             initial: Some(book.clone()),
         }
@@ -647,6 +699,8 @@ pub struct Snapshot<'a> {
     pub book: &'a Book,
     pub focus: usize,
     pub unused: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub months: Vec<MonthSummary<'a>>,
     pub print_check: PrintCheck,
     pub faces: Vec<Option<usize>>,
     pub variants: &'static [Variant],
@@ -699,6 +753,7 @@ impl Editor {
         };
         self.load(
             Source {
+                year: None,
                 photos: all,
                 initial,
             },
@@ -727,6 +782,9 @@ impl Editor {
                 .initial
                 .as_ref()
                 .is_some_and(|original| original.pages[0].top == *caption);
+        if book.year.is_some() {
+            book.restore_automatic(source.initial.as_ref());
+        }
         self.source = source;
         self.undo.clear();
         self.redo.clear();
@@ -737,7 +795,7 @@ impl Editor {
     fn snapshot(&self, focus: usize) -> Result<Snapshot<'_>> {
         let book = self.book.as_ref().ok_or(Error::Page)?;
         let mut missing = book.placed();
-        let unused = self
+        let unused: Vec<_> = self
             .source
             .photos
             .iter()
@@ -746,6 +804,7 @@ impl Editor {
             .collect();
         Ok(Snapshot {
             book,
+            months: book.month_summaries(self.source.year.as_ref(), &unused),
             unused,
             print_check: book.print_check(&missing),
             focus,
@@ -764,7 +823,30 @@ impl Editor {
     pub fn edit(&mut self, i: usize, cmd: Edit) -> Result<Snapshot<'_>> {
         let current = self.book.as_mut().ok_or(Error::Page)?;
         let mut next = current.clone();
+        let manual = current.year.is_some()
+            && !matches!(
+                cmd,
+                Edit::StartOver
+                    | Edit::RemoveSpread
+                    | Edit::ResizeMonth { .. }
+                    | Edit::InsertSpread
+                    | Edit::AddPages { .. }
+            );
         let focus = next.apply(&self.source, i, cmd)?;
+        if manual {
+            for (before, after) in current
+                .pages
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(next.pages.as_chunks_mut::<2>().0)
+            {
+                after[0].automatic = before[0].automatic;
+                if before != after && before[0].automatic.is_some() {
+                    after[0].automatic = Some(false);
+                }
+            }
+        }
         if *current != next {
             self.undo.push_back((std::mem::replace(current, next), i));
             if self.undo.len() > 50 {

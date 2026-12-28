@@ -99,6 +99,7 @@ class LocalSettings {
   static const _albumSlideshowRandomOrderKey = "album_slideshow.random_order";
   static const _photobookCountryKey = "ls.photobook_country";
   static const _photobookOpenedKey = "ls.photobook_opened";
+  static const _photobookPageSoundKey = "ls.photobook_page_sound";
   static const onGuestViewKey = "on_guest_view";
   static const _hasConfiguredLinksInAppPermissionKey =
       "has_configured_links_in_app_permission";
@@ -186,6 +187,11 @@ class LocalSettings {
 
   Future<void> markPhotobookOpened() =>
       _prefs.setBool(_photobookOpenedKey, true);
+
+  bool get photobookPageSound => _prefs.getBool(_photobookPageSoundKey) ?? true;
+
+  Future<void> setPhotobookPageSound(bool enabled) =>
+      _prefs.setBool(_photobookPageSoundKey, enabled);
 
   bool _getFlag(LocalGalleryFlag flag) {
     final bitmap = _prefs.getInt(_kLocalGalleryFlags) ?? 0;

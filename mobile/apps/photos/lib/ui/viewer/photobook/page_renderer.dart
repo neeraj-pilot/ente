@@ -261,7 +261,7 @@ Future<void> _drawPage(
       page[field] as String,
       captionBounds(doc, field, frames),
       center: field == "center",
-      title: index == 0,
+      title: doc.isHeading(index, field),
     );
   }
   if (index == doc.pages.length - 1) {

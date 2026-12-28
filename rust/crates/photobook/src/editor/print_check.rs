@@ -17,6 +17,7 @@ impl Book {
                 continue;
             }
             if i > 0
+                && (i != 1 || self.year.is_none())
                 && i < self.pages.len() - 1
                 && page.slots.is_empty()
                 && page.center.trim().is_empty()

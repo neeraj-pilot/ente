@@ -2,12 +2,15 @@ import "dart:async";
 import "dart:math" as math;
 import "dart:ui" as ui;
 
+import "package:audio_session/audio_session.dart";
 import "package:ente_components/ente_components.dart";
 import "package:ente_strings/ente_strings.dart";
 import "package:flutter/services.dart" show SystemChannels;
 import "package:flutter_rust_bridge/flutter_rust_bridge.dart" show Int64List;
 import "package:flutter_test/flutter_test.dart";
+import "package:just_audio/just_audio.dart" show AudioPlayer;
 import "package:material_ui/material_ui.dart" hide Texture;
+import "package:photos/models/file/file.dart";
 import "package:photos/settings/local_settings.dart";
 import "package:photos/src/rust/api/memories_api.dart" as rust;
 import "package:photos/ui/viewer/photobook/album_deck.dart";
@@ -19,16 +22,42 @@ import "package:photos/ui/viewer/photobook/caption.dart";
 import "package:photos/ui/viewer/photobook/crop.dart";
 import "package:photos/ui/viewer/photobook/deck.dart";
 import "package:photos/ui/viewer/photobook/editor_controls.dart";
+import "package:photos/ui/viewer/photobook/editor_sheet.dart";
+import "package:photos/ui/viewer/photobook/month_pages.dart";
 import "package:photos/ui/viewer/photobook/page_edit.dart";
 import "package:photos/ui/viewer/photobook/page_image.dart";
 import "package:photos/ui/viewer/photobook/page_layouts.dart";
 import "package:photos/ui/viewer/photobook/page_renderer.dart";
+import "package:photos/ui/viewer/photobook/page_sound.dart";
 import "package:photos/ui/viewer/photobook/photo_move.dart";
 import "package:photos/ui/viewer/photobook/photo_tray.dart";
 import "package:photos/ui/viewer/photobook/print_book.dart";
+import "package:photos/ui/viewer/photobook/tray_photos.dart";
 import "package:photos/ui/viewer/photobook/turn.dart";
+import "package:shared_preferences/shared_preferences.dart";
 
 import "../../component_fonts.dart";
+
+EnteFile _photo(int month, int day, {int seconds = 0, int offset = 0}) {
+  final local = DateTime.utc(2024, month, day, 0, 0, seconds);
+  return EnteFile()
+    ..localDateTime = local.microsecondsSinceEpoch
+    ..creationTime = local
+        .subtract(Duration(hours: offset))
+        .microsecondsSinceEpoch;
+}
+
+rust.TripBook _trip() => rust.TripBook(
+  location: const rust.Coordinate(latitude: 1, longitude: 2),
+  year: 2026,
+  key: "trip",
+  firstLocalTime: 1,
+  lastLocalTime: 2,
+  coverId: 11,
+  yours: Int64List.fromList([11, 13]),
+  withYou: Int64List.fromList([12]),
+  mightBelong: Int64List.fromList([14]),
+);
 
 Document _book() {
   Json page(int count, {bool spread = false}) => {
@@ -73,7 +102,7 @@ Document _book() {
       ],
     },
     "faces": [0, null, for (var i = 1; i <= 22; i++) i, null, 23],
-    "variants": [
+    "variants": <Json>[
       {
         "key": "1-moderate",
         "frames": [frame],
@@ -109,6 +138,47 @@ Document _book() {
   });
 }
 
+Document _classic({int march = 4, int length = 24, bool april = true}) {
+  final doc = _book();
+  final last = 10 + march;
+  if (length > 24) {
+    doc.pages.insertAll(22, List.filled(length - 24, doc.pages[8]));
+    doc.data["faces"] = [
+      0,
+      null,
+      for (var i = 1; i < length - 1; i++) i,
+      null,
+      length - 1,
+    ];
+  }
+  doc.book["year"] = {
+    "number": 2024,
+    "padding": length - 2 - last - (april ? 2 : 0),
+  };
+  Json month(int number, String name, int start, int count, int unused) {
+    doc.pages[start]["month"] = number;
+    return {
+      "number": number,
+      "name": name,
+      "start": start,
+      "total": 18,
+      "unused": unused,
+      "can_shrink": count > 2,
+      "days": [
+        [1, 3],
+        for (var i = 2; i < count; i += 2) [23, 23],
+      ],
+    };
+  }
+
+  doc.data["months"] = [
+    month(1, "January", 2, 8, 3),
+    month(3, "March", 10, march, 4),
+    if (april) month(4, "April", last, 2, 0),
+  ];
+  return doc;
+}
+
 ui.Image _bitmap(int size) {
   final recorder = ui.PictureRecorder();
   Canvas(recorder);
@@ -120,7 +190,7 @@ ui.Image _bitmap(int size) {
 
 class _Deck extends Fake implements AlbumDeck {
   @override
-  final doc = _book();
+  Document doc = _book();
   @override
   final pages = <int, Texture>{};
   @override
@@ -139,6 +209,89 @@ class _Deck extends Fake implements AlbumDeck {
     final pending = previews[id];
     if (pending != null) return pending.future;
     return _bitmap(20);
+  }
+}
+
+class _PaperPlayer extends Fake implements AudioPlayer {
+  String? loaded;
+  AndroidAudioAttributes? attributes;
+  int starts = 0;
+  final seeks = <Duration?>[];
+  bool disposed = false;
+
+  @override
+  bool get playing => starts > 0;
+
+  @override
+  Future<void> setAndroidAudioAttributes(AndroidAudioAttributes value) async {
+    attributes = value;
+  }
+
+  @override
+  Future<Duration?> setAsset(
+    String path, {
+    String? package,
+    bool preload = true,
+    Duration? initialPosition,
+    dynamic tag,
+  }) async {
+    if (preload) loaded = path;
+    return null;
+  }
+
+  @override
+  Future<void> play() async {
+    starts++;
+  }
+
+  @override
+  Future<void> seek(Duration? position, {int? index}) async =>
+      seeks.add(position);
+
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+  }
+}
+
+class _Ringer extends Fake implements AndroidAudioManager {
+  AndroidRingerMode mode = AndroidRingerMode.normal;
+
+  @override
+  Future<AndroidRingerMode> getRingerMode() async => mode;
+}
+
+class _IOSSession extends Fake implements AVAudioSession {
+  var current = AVAudioSessionCategory.playback;
+  final changes = <Object>[];
+
+  @override
+  Future<AVAudioSessionCategory> get category async => current;
+  @override
+  Future<AVAudioSessionCategoryOptions> get categoryOptions async =>
+      AVAudioSessionCategoryOptions.none;
+  @override
+  Future<AVAudioSessionMode> get mode async => AVAudioSessionMode.defaultMode;
+  @override
+  Future<AVAudioSessionRouteSharingPolicy?> get routeSharingPolicy async =>
+      AVAudioSessionRouteSharingPolicy.defaultPolicy;
+  @override
+  Future<bool> setActive(
+    bool active, {
+    AVAudioSessionSetActiveOptions? avOptions,
+  }) async {
+    changes.add(active);
+    return true;
+  }
+
+  @override
+  Future<void> setCategory(
+    AVAudioSessionCategory? category, [
+    AVAudioSessionCategoryOptions? options,
+    AVAudioSessionMode? mode,
+    AVAudioSessionRouteSharingPolicy? policy,
+  ]) async {
+    changes.add(current = category!);
   }
 }
 
@@ -179,10 +332,12 @@ class _RenderQueue extends Deck {
   final bool sharp;
   final calls = <(int, int)>[];
   final first = Completer<ui.Image?>();
+  final held = <int, Completer<ui.Image?>>{};
   @override
   Future<ui.Image?> render(int page, int size) async {
     calls.add((page, size));
     if (calls.length == 1) return first.future;
+    if (held.remove(page) case final pending?) return pending.future;
     if (size != 144 && !sharp) return null;
     final recorder = ui.PictureRecorder();
     Canvas(recorder).drawColor(Colors.white, BlendMode.src);
@@ -217,38 +372,41 @@ Future<void> _showEditor(
   var page = initialPage;
   await tester.pumpWidget(
     _app(
-      StatefulBuilder(
-        builder: (context, setState) => PageEdit(
-          deck: deck,
-          doc: deck.doc,
-          page: page,
-          editingTitle: editingTitle,
-          progress: progress,
-          bookPosition: () =>
-              (page: const Rect.fromLTWH(12, 200, 170, 170), clip: null),
-          onClose: onClose ?? () {},
-          onPage: (i) => setState(() => page = i),
-          photos: (_) {},
-          edit: (from, change) async {
-            onEdit(from, change);
-            if (change["op"] == "title") {
-              setState(() {
-                deck.doc.book["title"] = change["title"];
-                if (deck.doc.titleField case final key?) {
-                  deck.doc.pages.first[key] = change["title"];
-                }
-              });
-            } else if (change["op"] == "captions") {
-              setState(() {
-                for (final field in ["top", "bottom", "center"]) {
-                  deck.doc.pages[from][field] = change[field];
-                }
-              });
-            }
-            return true;
-          },
-          history: (_) {},
-          menu: () {},
+      SafeArea(
+        bottom: false,
+        child: StatefulBuilder(
+          builder: (context, setState) => PageEdit(
+            deck: deck,
+            doc: deck.doc,
+            page: page,
+            editingTitle: editingTitle,
+            progress: progress,
+            bookPosition: () =>
+                (page: const Rect.fromLTWH(12, 200, 170, 170), clip: null),
+            onClose: onClose ?? () {},
+            onPage: (i) => setState(() => page = i),
+            photos: (_) {},
+            edit: (from, change) async {
+              onEdit(from, change);
+              if (change["op"] == "title") {
+                setState(() {
+                  deck.doc.book["title"] = change["title"];
+                  if (deck.doc.titleField case final key?) {
+                    deck.doc.pages.first[key] = change["title"];
+                  }
+                });
+              } else if (change["op"] == "captions") {
+                setState(() {
+                  for (final field in ["top", "bottom", "center"]) {
+                    deck.doc.pages[from][field] = change[field];
+                  }
+                });
+              }
+              return true;
+            },
+            history: (_) {},
+            menu: () {},
+          ),
         ),
       ),
       dark: dark,
@@ -274,6 +432,168 @@ Future<void> _pinchOut(
 }
 
 void main() {
+  testWidgets("page sound starts on committed turns and restarts in Preview", (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final settings = LocalSettings(prefs);
+    final player = _PaperPlayer();
+    final sound = PageSound.withPlayer(settings, player);
+    await sound.loaded;
+    expect(player.loaded, "assets/page_turn.wav");
+    expect(settings.photobookPageSound, isTrue);
+    final deck = _RenderQueue()..doc = _book();
+    deck.first.complete(null);
+    late final TurnController turn;
+    turn = TurnController(
+      deck,
+      tester,
+      (page) => turn.jump(deck.doc.spread(page)),
+      (_) {},
+      onTurn: sound.play,
+    );
+    addTearDown(() {
+      turn.dispose();
+      deck.dispose();
+    });
+    turn.ticker.muted = true;
+    turn.jump(2);
+    await tester.pumpWidget(
+      _app(
+        Column(
+          children: [
+            Expanded(child: OpenBook(turn)),
+            BookScrubber(turn: turn),
+            PageSoundSwitch(settings),
+          ],
+        ),
+      ),
+    );
+    final stage = tester.getRect(find.byType(OpenBook));
+    final start = stage.centerRight - const Offset(40, 0);
+    final distance = turn.edge(stage.size);
+    final swipe = await tester.startGesture(start);
+    await swipe.moveBy(Offset(-distance, 0));
+    expect(player.starts, 0);
+    await swipe.up();
+    expect(turn.target.value, 3);
+    expect(player.starts, 1);
+    expect(player.seeks, isEmpty);
+    turn.jump(3);
+    unawaited(turn.setPreview(true));
+    await tester.pumpAndSettle();
+    await tester.tapAt(stage.topRight + const Offset(-2, 2));
+    expect(turn.target.value, 4);
+    expect(player.seeks, [Duration.zero]);
+    await tester.tap(find.byTooltip("Next pages"));
+    await tester.tap(find.byTooltip("Next pages"));
+    expect(turn.target.value, 6);
+    expect(player.seeks, List.filled(3, Duration.zero));
+    turn.jump(6);
+    final short = await tester.startGesture(start);
+    await short.moveBy(const Offset(-20, 0));
+    await short.up();
+    expect(turn.target.value, 6);
+    turn.jump(6);
+    final cancelled = await tester.startGesture(start);
+    await cancelled.moveBy(Offset(-distance, 0));
+    await cancelled.cancel();
+    turn.jump(6);
+    await tester.pumpAndSettle();
+    final track = tester.getRect(find.byType(Slider));
+    await tester.tapAt(track.centerRight - const Offset(20, 0));
+    await tester.pumpAndSettle();
+    expect(turn.target.value, turn.last);
+    expect(player.seeks, hasLength(3));
+    final dispatcher = tester.binding.platformDispatcher;
+    dispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(
+      disableAnimations: true,
+    );
+    addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+    turn.step(-1);
+    expect(turn.position, turn.last - 1);
+    dispatcher.clearAccessibilityFeaturesTestValue();
+    expect(player.seeks, hasLength(3));
+    final label = find.text("Page sound");
+    await tester.tap(label);
+    await tester.pumpAndSettle();
+    expect(settings.photobookPageSound, isFalse);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isFalse);
+    await tester.tapAt(
+      tester.getTopLeft(find.byType(MenuComponent)) + const Offset(4, 20),
+    );
+    await tester.pumpAndSettle();
+    expect(settings.photobookPageSound, isTrue);
+    expect(tester.widget<Switch>(find.byType(Switch)).value, isTrue);
+    await tester.tap(find.byType(ToggleSwitchComponent));
+    await tester.pumpAndSettle();
+    await prefs.reload();
+    expect(LocalSettings(prefs).photobookPageSound, isFalse);
+    turn.step(-1);
+    expect(turn.ticker.isActive, isTrue);
+    expect(player.starts, 1);
+    expect(player.seeks, hasLength(3));
+    turn.ticker.stop();
+    await sound.dispose();
+    expect(player.disposed, isTrue);
+  });
+
+  test("page sound checks the Android ringer for every turn", () async {
+    SharedPreferences.setMockInitialValues({});
+    final settings = LocalSettings(await SharedPreferences.getInstance());
+    final player = _PaperPlayer();
+    final ringer = _Ringer();
+    final sound = PageSound.withPlayer(settings, player, android: ringer);
+    addTearDown(sound.dispose);
+    await sound.loaded;
+    expect(player.attributes?.usage, AndroidAudioUsage.assistanceSonification);
+    expect(
+      player.attributes?.contentType,
+      AndroidAudioContentType.sonification,
+    );
+    await sound.play();
+    for (final mode in [AndroidRingerMode.vibrate, AndroidRingerMode.silent]) {
+      ringer.mode = mode;
+      await sound.play();
+    }
+    expect(player.starts, 1);
+    expect(player.seeks, isEmpty);
+    ringer.mode = AndroidRingerMode.normal;
+    await sound.play();
+    expect(player.seeks, [Duration.zero]);
+  });
+
+  test(
+    "page sound restores music on iOS and leaves a newer session alone",
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final settings = LocalSettings(await SharedPreferences.getInstance());
+      final session = _IOSSession();
+      final player = _PaperPlayer();
+      final sound = PageSound.withPlayer(settings, player, ios: session);
+      await sound.loaded;
+      expect(session.current, AVAudioSessionCategory.ambient);
+      await sound.play();
+      await sound.dispose();
+      expect(session.changes, [
+        AVAudioSessionCategory.ambient,
+        false,
+        AVAudioSessionCategory.playback,
+      ]);
+      expect(player.starts, 1);
+      session.changes.clear();
+      final otherPlayer = _PaperPlayer();
+      final next = PageSound.withPlayer(settings, otherPlayer, ios: session);
+      await next.loaded;
+      session.current = AVAudioSessionCategory.playAndRecord;
+      await next.play();
+      expect(otherPlayer.starts, 0);
+      await next.dispose();
+      expect(session.changes, [AVAudioSessionCategory.ambient]);
+    },
+  );
+
   test("pinching holds the focal point and clamps each axis independently", () {
     const view = Size(400, 500);
     const page = Size(400, 200);
@@ -365,6 +685,68 @@ void main() {
       for (final i in [2, 3]) {
         expect(deck.pages[i]!.image.width, 144);
       }
+    },
+  );
+
+  testWidgets(
+    "leaving Preview paints sharp pages until each replacement is ready",
+    (tester) async {
+      final deck = _RenderQueue(sharp: true)..doc = _book();
+      final turn = TurnController(deck, tester, (_) {}, (_) {})..jump(2);
+      addTearDown(() {
+        turn.dispose();
+        deck.dispose();
+      });
+      deck.first.complete(_bitmap(600));
+      await tester.pumpWidget(_app(OpenBook(turn)));
+      unawaited(turn.setPreview(true));
+      await tester.pumpAndSettle();
+      expect(deck.calls, containsAll([(2, 144), (3, 144)]));
+      final book = find.descendant(
+        of: find.byType(OpenBook),
+        matching: find.byType(CustomPaint),
+      );
+      void checkPaint(List<int> widths) {
+        final canvas = TestRecordingCanvas();
+        tester
+            .widget<CustomPaint>(book)
+            .painter!
+            .paint(canvas, tester.getSize(book));
+        expect([
+          for (final call in canvas.invocations)
+            if (call.invocation.memberName == #drawImageRect)
+              (call.invocation.positionalArguments.first as ui.Image).width,
+        ], widths);
+      }
+
+      checkPaint([1440, 1440]);
+      final left = deck.held[2] = Completer<ui.Image?>();
+      final right = deck.held[3] = Completer<ui.Image?>();
+      unawaited(turn.setPreview(false));
+      await tester.pumpAndSettle();
+      expect(deck.reading, isFalse);
+      checkPaint([1440, 1440]);
+      left.complete(_bitmap(600));
+      await tester.pump();
+      checkPaint([600, 1440]);
+      right.complete(_bitmap(600));
+      await tester.pump();
+      checkPaint([600, 600]);
+      turn.jump(0);
+      unawaited(turn.setPreview(true));
+      await tester.pumpAndSettle();
+      checkPaint([1440]);
+      final cover = deck.pages[0]!.image;
+      final pendingCover = deck.held[0] = Completer<ui.Image?>();
+      unawaited(turn.setPreview(false));
+      await tester.pumpAndSettle();
+      unawaited(turn.setPreview(true));
+      pendingCover.complete(_bitmap(768));
+      await tester.pumpAndSettle();
+      expect(deck.pages[0]!.image, same(cover));
+      unawaited(turn.setPreview(false));
+      await tester.pumpAndSettle();
+      checkPaint([768]);
     },
   );
 
@@ -604,12 +986,35 @@ void main() {
             onPage: (_) {},
             history: null,
             menu: () {},
-            photos: (slot) => update(() {
-              expect(slot, 0);
-              doc = _book();
-              doc.photos.add(<String, String>{"id": "13"});
-              doc.slots(4).first["photo"] = 2;
-            }),
+            photos: (slot) async {
+              final change = await showEditorSheet<Json>(
+                context: context,
+                builder: (context) => EditorSheet(
+                  title: context.strings.photobookChooseReplacement,
+                  listHeight: .72,
+                  content: PhotoTray(
+                    doc: doc,
+                    trip: null,
+                    files: {
+                      11: _photo(3, 2),
+                      13: _photo(3, 2, seconds: 4),
+                      14: _photo(3, 3),
+                    },
+                    page: 4,
+                    replace: slot,
+                    thumbnail: (id) => Text("Photo $id"),
+                    onPage: (_) => fail("Unexpected navigation"),
+                    onEdit: (value) => Navigator.pop(context, value),
+                  ),
+                ),
+              );
+              expect(change, {"op": "replace", "slot": 0, "photo": "13"});
+              update(() {
+                doc = _book();
+                doc.photos.add(<String, String>{"id": "13"});
+                doc.slots(4).first["photo"] = 2;
+              });
+            },
             edit: (_, change) async {
               expect(change, {"op": "remove", "slot": 0});
               update(() => doc = _book()..pages[4] = _book().pages[2]);
@@ -625,6 +1030,16 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text("Replace"));
     await tester.pumpAndSettle();
+    expect(find.text("Change this photo"), findsOneWidget);
+    expect(find.text("The rest of that day"), findsNothing);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ListView),
+        matching: find.text("Photo 13"),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(doc.ids(4).first, 13);
     expect(find.text("Crop"), findsOneWidget);
     expect(tester.widget<PageTargets>(find.byType(PageTargets)).selected, 0);
     await tester.tap(find.text("Remove"));
@@ -937,14 +1352,21 @@ void main() {
     late TurnController turn;
     var orders = 0, titles = 0;
 
-    Future<void> show(WidgetTester tester, Size size) async {
+    Future<void> show(
+      WidgetTester tester,
+      Size size, {
+      Document? book,
+      int page = 2,
+    }) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = size;
       addTearDown(tester.view.reset);
       header = _Deck();
+      if (book != null) header.doc = book;
       order = _Order(header);
       final deck = _RenderQueue()..doc = header.doc;
-      turn = TurnController(deck, tester, (_) {}, (_) {})..jump(2);
+      turn = TurnController(deck, tester, (_) {}, (_) {})
+        ..jump(header.doc.spread(page));
       addTearDown(() {
         turn.dispose();
         deck.dispose();
@@ -958,9 +1380,9 @@ void main() {
               order: order,
               onOrder: () => orders++,
               onTitle: () => titles++,
-              onHistory: (_) {},
+              onHistory: (_) async => true,
               turn: turn,
-              page: 2,
+              page: page,
               photos: () {},
               more: () {},
               onLeave: () {},
@@ -976,6 +1398,96 @@ void main() {
       () =>
           loadComponentFont("Inter", ["Regular", "Medium", "SemiBold", "Bold"]),
     );
+
+    for (final title in ["Lisbon", "2024"]) {
+      testWidgets(
+        "$title without Classic keeps the plain slider and flat list",
+        (tester) async {
+          final doc = _book()..book["title"] = title;
+          await show(tester, const Size(390, 844), book: doc);
+          expect(find.text("Pages 2 and 3"), findsOneWidget);
+          final slider = tester.widget<SliderTheme>(
+            find
+                .ancestor(
+                  of: find.byType(Slider),
+                  matching: find.byType(SliderTheme),
+                )
+                .first,
+          );
+          expect(
+            slider.data.trackShape.runtimeType,
+            RoundedRectSliderTrackShape,
+          );
+          await tester.tap(find.text("All pages"));
+          await tester.pumpAndSettle();
+          expect(find.byType(MonthPages), findsNothing);
+          expect(find.text("24 of 100 pages"), findsNothing);
+          expect(find.byType(ReorderableListView), findsOneWidget);
+        },
+      );
+    }
+
+    testWidgets(
+      "Classic year hint uses unique placements and yields to Preview",
+      (tester) async {
+        final doc = _classic();
+        doc.unused.addAll(List.generate(2300, (i) => 15 + i));
+        await show(tester, const Size(390, 844), book: doc, page: 0);
+        final hint = find.text(
+          "2 of your 2,304 photos are in the book. The rest are in Photos, month by month.",
+        );
+        expect(hint, findsOneWidget);
+        expect(
+          tester.getTopLeft(hint).dy,
+          greaterThan(tester.getBottomLeft(find.byType(BookScrubber)).dy),
+        );
+        tester.view.physicalSize = const Size(832, 384);
+        await tester.pumpAndSettle();
+        expect(hint, findsOneWidget);
+        tester.view.physicalSize = const Size(390, 844);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text("Preview"));
+        await tester.pumpAndSettle();
+        expect(hint, findsNothing);
+        expect(find.textContaining("Pinch to zoom"), findsOneWidget);
+      },
+    );
+
+    testWidgets("Classic opens the current month from the working screen", (
+      tester,
+    ) async {
+      await show(tester, const Size(390, 844), book: _classic());
+      expect(find.text("January · Pages 2 and 3"), findsOneWidget);
+      expect(find.textContaining("Swipe to turn"), findsOneWidget);
+      await tester.tap(find.text("All pages"));
+      await tester.pumpAndSettle();
+      expect(find.byType(MonthPages), findsOneWidget);
+      expect(find.text("January").hitTestable(), findsOneWidget);
+      expect(find.text("Pages 2 and 3").hitTestable(), findsOneWidget);
+      await tester.tap(find.text("March"));
+      await tester.pumpAndSettle();
+      expect(find.text("Pages 2 and 3"), findsNothing);
+      expect(find.text("Pages 10 and 11").hitTestable(), findsOneWidget);
+    });
+
+    testWidgets("Photos badge caps only counts above 99", (tester) async {
+      await show(tester, const Size(832, 384));
+      for (final count in [99, 100, 321]) {
+        header.doc.unused
+          ..clear()
+          ..addAll(List.generate(count, (i) => i));
+        order.showStage(PrintStage.review);
+        await tester.pump();
+        final text = find.text(count == 99 ? "99" : "99+");
+        final icon = find.ancestor(of: text, matching: find.byType(Badge));
+        final badge = find
+            .ancestor(of: text, matching: find.byType(Container))
+            .first;
+        expect(text, findsOneWidget);
+        expect(tester.getRect(badge).overlaps(tester.getRect(icon)), isFalse);
+        expect(header.doc.unused, hasLength(count));
+      }
+    });
 
     testWidgets("a pinch recovers its focal point once the short axis fits", (
       tester,
@@ -1802,6 +2314,113 @@ void main() {
     expect(edits.last, {"from": 4, "op": "move", "slot": 1, "page": 3});
   });
 
+  testWidgets(
+    "Photos, Replace, All pages and More adapt to the safe area and dismiss on rotation",
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final deck = _Deck();
+      deck.doc.unused.addAll(List.generate(60, (i) => i + 15));
+      final body = find.byType(EditorSheet);
+      await tester.pumpWidget(_app(const SizedBox()));
+      final host = tester.element(find.byType(Scaffold));
+      for (final wide in [false, true]) {
+        tester.view.physicalSize = wide
+            ? const Size(832, 384)
+            : const Size(384, 832);
+        final padding = FakeViewPadding(
+          top: 24,
+          right: wide ? 48 : 0,
+          bottom: 16,
+        );
+        tester.view.viewPadding = padding;
+        tester.view.padding = padding;
+        await tester.pumpAndSettle();
+        for (final name in ["Photos", "Replace", "All pages", "More"]) {
+          final photos = name == "Photos" || name == "Replace";
+          final result = showEditorSheet<void>(
+            context: host,
+            builder: (_) => EditorSheet(
+              title: name,
+              listHeight: photos
+                  ? .6
+                  : name == "All pages"
+                  ? .69
+                  : null,
+              content: switch (name) {
+                "More" => MenuGroupComponent(
+                  items: [
+                    for (final label in [
+                      "Title",
+                      "Export PDF",
+                      "Rebuild",
+                      "Start over",
+                    ])
+                      MenuComponent(title: label, onTap: () {}),
+                  ],
+                ),
+                "All pages" => AllPages(
+                  deck: deck,
+                  initialSpread: 0,
+                  edit: (_, _) async => false,
+                ),
+                _ => PhotoTray(
+                  doc: deck.doc,
+                  files: const {},
+                  trip: null,
+                  page: 4,
+                  replace: name == "Replace" ? 0 : null,
+                  thumbnail: (id) => Text("Photo $id"),
+                  onPage: (_) {},
+                  onEdit: (_) {},
+                ),
+              },
+            ),
+          );
+          await tester.pumpAndSettle();
+          final rect = tester.getRect(body);
+          if (wide) {
+            expect(rect, const Rect.fromLTWH(412, 0, 420, 384));
+          } else {
+            expect(rect.bottom, 832);
+            expect(rect.width, 384);
+            expect(rect.top, greaterThan(24));
+          }
+          final close = tester.getRect(find.byTooltip("Close"));
+          expect(close.width, 44);
+          expect(close.height, 44);
+          expect(close.top, greaterThanOrEqualTo(24));
+          expect(close.right, lessThanOrEqualTo(rect.right - padding.right));
+          if (photos) {
+            final cells = [
+              for (var i = 13; i < 18; i++)
+                tester.getRect(find.byKey(ValueKey(i))),
+            ];
+            expect(cells.take(4).map((c) => c.top).toSet(), hasLength(1));
+            expect(cells.last.top, greaterThan(cells.first.bottom));
+            expect(
+              cells[3].right,
+              lessThanOrEqualTo(rect.right - padding.right),
+            );
+            await tester.drag(find.byType(PhotoTray), const Offset(0, -320));
+            await tester.pumpAndSettle();
+            expect(find.byKey(const ValueKey(13)).hitTestable(), findsNothing);
+          }
+          if (name == "More") {
+            tester.view.physicalSize = tester.view.physicalSize.flipped;
+          } else if (name == "Replace") {
+            await tester.binding.handlePopRoute();
+          } else {
+            await tester.tapAt(const Offset(30, 50));
+          }
+          await tester.pumpAndSettle();
+          expect(body, findsNothing);
+          await result;
+        }
+      }
+    },
+  );
+
   testWidgets("tray selects unused photos, replaces one or jumps to its page", (
     tester,
   ) async {
@@ -1813,17 +2432,8 @@ void main() {
         PhotoTray(
           key: UniqueKey(),
           doc: doc,
-          trip: rust.TripBook(
-            location: const rust.Coordinate(latitude: 1, longitude: 2),
-            year: 2026,
-            key: "trip",
-            firstLocalTime: 1,
-            lastLocalTime: 2,
-            coverId: 11,
-            yours: Int64List.fromList([11, 13]),
-            withYou: Int64List.fromList([12]),
-            mightBelong: Int64List.fromList([14]),
-          ),
+          files: const {},
+          trip: _trip(),
           page: 4,
           replace: slot,
           thumbnail: (id) => Text("Photo $id"),
@@ -1877,6 +2487,579 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text("Photo 12"));
     expect(pages, [4]);
+  });
+
+  test(
+    "replacement suggestions use the inclusive minute, then the remaining local day",
+    () {
+      final doc = _classic();
+      final files = {
+        11: _photo(3, 2, seconds: 20, offset: 5),
+        12: _photo(3, 2, seconds: 21, offset: 5),
+        13: _photo(3, 2, seconds: 80, offset: 5),
+        14: _photo(3, 2, seconds: 23, offset: 5),
+        15: _photo(3, 2, seconds: 17, offset: 5),
+        16: _photo(3, 2, seconds: 81, offset: 5),
+        17: _photo(3, 2, seconds: 36000, offset: 5),
+        18: _photo(3, 1, seconds: 86399, offset: 5),
+        19: _photo(3, 1, seconds: 86200, offset: 5),
+      };
+      doc.unused.addAll([17, 15, 18, 19, 16]);
+      final rows = replacementRows(doc, files, 11);
+      expect(rows.nearby, [15, 14, 18, 13]);
+      expect(rows.day, [16, 17]);
+      expect(replacementRows(doc, files, 120).nearby, isEmpty);
+    },
+  );
+
+  test(
+    "a continuous burst extends past a minute and a two-second gap ends it",
+    () {
+      final doc = _book();
+      final files = {
+        for (var i = 0; i <= 64; i++) 11 + i: _photo(3, 2, seconds: i),
+        76: _photo(3, 2, seconds: 66),
+      };
+      doc.unused
+        ..clear()
+        ..addAll(files.keys.skip(2));
+      final rows = replacementRows(doc, files, 11);
+      expect(rows.nearby, files.keys.skip(2).take(63));
+      expect(rows.day, [76]);
+    },
+  );
+
+  for (final classic in [false, true]) {
+    testWidgets(
+      "replacement suggestions above the ${classic ? "year" : "trip"} tray use the selected photo",
+      (tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(390, 844);
+        addTearDown(tester.view.reset);
+        final doc = classic ? _classic() : _book();
+        final edits = <Json>[];
+        final files = {
+          11: _photo(3, 2, seconds: 100),
+          12: _photo(1, 1),
+          13: _photo(3, 2, seconds: 102),
+          14: _photo(3, 2, seconds: 500),
+          for (var i = 15; i < 30; i++) i: _photo(3, 2, seconds: 100 + i),
+          30: _photo(1, 2),
+        };
+        doc.unused.addAll(files.keys.skip(4));
+        await tester.pumpWidget(
+          _app(
+            PhotoTray(
+              doc: doc,
+              trip: classic ? null : _trip(),
+              files: files,
+              page: 4,
+              replace: 0,
+              thumbnail: (id) => Text("Photo $id"),
+              onPage: (_) => fail("Unexpected page jump"),
+              onEdit: edits.add,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final near = find.text("Other shots like this");
+        final rest = find.text("The rest of that day");
+        final tabs = find.text("Not in the book · 18");
+        expect(
+          tester.getTopLeft(near).dy,
+          lessThan(tester.getTopLeft(rest).dy),
+        );
+        expect(
+          tester.getTopLeft(rest).dy,
+          lessThan(tester.getTopLeft(tabs).dy),
+        );
+        expect(find.byType(ListView), findsNWidgets(2));
+        if (classic) {
+          expect(find.text("Saturday 2 March"), findsOneWidget);
+          expect(find.text("Mar · 17"), findsOneWidget);
+          expect(find.text("Photo 30"), findsNothing);
+        } else {
+          expect(find.text("Yours · 1"), findsOneWidget);
+          expect(find.text("Mar · 17"), findsNothing);
+        }
+        final rows = find.byType(ListView);
+        await tester.tap(
+          find.descendant(of: rows.first, matching: find.text("Photo 13")),
+        );
+        await tester.tap(
+          find.descendant(of: rows.last, matching: find.text("Photo 14")),
+        );
+        expect(edits, [
+          {"op": "replace", "slot": 0, "photo": "13"},
+          {"op": "replace", "slot": 0, "photo": "14"},
+        ]);
+        await tester.drag(rows.first, const Offset(-310, 0));
+        await tester.pumpAndSettle();
+        expect(
+          find
+              .descendant(of: rows.first, matching: find.text("Photo 13"))
+              .hitTestable(),
+          findsNothing,
+        );
+      },
+    );
+  }
+
+  testWidgets(
+    "Classic tray opens on the spread and keeps cross-month destinations",
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
+      final doc = _classic()..unused.addAll([15, 16]);
+      final files = {
+        11: _photo(3, 2),
+        12: _photo(4, 1),
+        13: _photo(3, 9),
+        14: _photo(3, 2),
+        15: _photo(3, 9, seconds: 3),
+        16: _photo(2, 1),
+      };
+      final changes = <Json>[];
+      final pages = <int>[];
+      await tester.pumpWidget(
+        _app(
+          PhotoTray(
+            doc: doc,
+            trip: null,
+            files: files,
+            page: 11,
+            replace: null,
+            thumbnail: (id) => Text("Photo $id"),
+            onPage: pages.add,
+            onEdit: changes.add,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("Mar · 3"), findsOneWidget);
+      expect(find.text("Apr · 0"), findsNothing);
+      expect(
+        tester.getTopLeft(find.text("Saturday 2 March")).dy,
+        lessThan(tester.getTopLeft(find.text("Saturday 9 March")).dy),
+      );
+      for (final id in [13, 14, 15]) {
+        await tester.tap(find.text("Photo $id"));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text("3 selected. They go in with March."), findsOneWidget);
+      expect(find.byType(ButtonComponent), findsOneWidget);
+      await tester.tap(find.text("Feb · 1"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Photo 16"));
+      await tester.pumpAndSettle();
+      expect(
+        find.text("4 selected. They go in with February and March."),
+        findsOneWidget,
+      );
+      await tester.tap(find.text("Add as new pages"));
+      expect(changes.single, {
+        "op": "addPages",
+        "photos": ["13", "14", "15", "16"],
+      });
+      await tester.tap(find.text("In the book · 2"));
+      await tester.pumpAndSettle();
+      expect(find.text("Mar · 1"), findsOneWidget);
+      expect(find.text("Apr · 1"), findsOneWidget);
+      expect(find.text("Feb · 1"), findsNothing);
+      await tester.tap(find.text("Photo 11"));
+      expect(pages, [doc.placed[11]]);
+    },
+  );
+
+  testWidgets(
+    "Classic tray disables additions when full and omits suggestions for missing originals",
+    (tester) async {
+      final doc = _classic(length: 100);
+      final files = {13: _photo(3, 2), 14: _photo(2, 1)};
+      Future<void> show(int? slot) => tester.pumpWidget(
+        _app(
+          PhotoTray(
+            key: UniqueKey(),
+            doc: doc,
+            trip: null,
+            files: files,
+            page: 4,
+            replace: slot,
+            thumbnail: (id) => Text("Photo $id"),
+            onPage: (_) {},
+            onEdit: (_) => fail("Unexpected edit"),
+          ),
+        ),
+      );
+      await show(null);
+      await tester.tap(find.text("Mar · 1"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text("Photo 13"));
+      await tester.pumpAndSettle();
+      expect(
+        find.text("The book is full. Replace a photo on a page instead."),
+        findsOneWidget,
+      );
+      expect(
+        tester.widget<ButtonComponent>(find.byType(ButtonComponent)).isDisabled,
+        isTrue,
+      );
+      await show(0);
+      await tester.pumpAndSettle();
+      expect(find.text("Other shots like this"), findsNothing);
+      expect(find.text("The rest of that day"), findsNothing);
+      expect(find.text("Not in the book · 2"), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    "Classic tray shows the placed month when none of its photos are unused",
+    (tester) async {
+      final doc = _classic();
+      final pages = <int>[];
+      await tester.pumpWidget(
+        _app(
+          PhotoTray(
+            doc: doc,
+            trip: null,
+            page: 10,
+            replace: null,
+            files: {
+              11: _photo(3, 1),
+              12: _photo(3, 2),
+              13: _photo(1, 1),
+              14: _photo(1, 1),
+            },
+            thumbnail: (id) => Text("Photo $id"),
+            onPage: pages.add,
+            onEdit: (_) => fail("Unexpected edit"),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text("Mar · 2"), findsOneWidget);
+      await tester.tap(find.text("Photo 11"));
+      expect(pages, [doc.placed[11]]);
+      await tester.tap(find.text("Not in the book · 2"));
+      await tester.pumpAndSettle();
+      expect(find.text("Jan · 2"), findsOneWidget);
+      expect(find.text("Mar · 2"), findsNothing);
+    },
+  );
+
+  testWidgets("Classic tray builds only the visible month for 5000 photos", (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final doc = _classic();
+    (doc.data["months"] as List).last["number"] = 12;
+    final files = {
+      for (var i = 0; i < 5000; i++)
+        11 + i: _photo(1 + i % 12, 1 + (i ~/ 12) % 28, seconds: i),
+    };
+    doc.unused
+      ..clear()
+      ..addAll(files.keys.skip(2));
+    final built = <int>{};
+    await tester.pumpWidget(
+      _app(
+        PhotoTray(
+          doc: doc,
+          files: files,
+          trip: null,
+          page: 14,
+          replace: null,
+          thumbnail: (id) {
+            built.add(id);
+            return const SizedBox();
+          },
+          onPage: (_) {},
+          onEdit: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text("Not in the book · 4,998"), findsOneWidget);
+    expect(find.text("Dec · 416").hitTestable(), findsOneWidget);
+    expect(built.map((i) => files[i]!.galleryDateTime.month).toSet(), {12});
+    expect(built.length, lessThan(50));
+    built.clear();
+    await tester.tap(find.text("Nov · 416"));
+    await tester.pumpAndSettle();
+    expect(built.map((i) => files[i]!.galleryDateTime.month).toSet(), {11});
+    expect(built.length, lessThan(50));
+  });
+
+  testWidgets("Classic track matches spread lengths, labels and drag preview", (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final deck = _RenderQueue()..doc = _classic();
+    final doc = deck.doc;
+    final turn = TurnController(deck, tester, (_) {}, (_) {})
+      ..jump(doc.spread(10));
+    addTearDown(() {
+      turn.dispose();
+      deck.dispose();
+    });
+    final segments = monthSegments(doc);
+    expect(segments.map((s) => s.length * doc.last), [1.5, 4, 2, 1, 3, 1.5]);
+    expect(segments.map((s) => s.month?.name), [
+      null,
+      "January",
+      "March",
+      "April",
+      null,
+      null,
+    ]);
+    await tester.pumpWidget(_app(Center(child: BookScrubber(turn: turn))));
+    expect(find.text("March · Pages 10 and 11"), findsOneWidget);
+    final track = tester.getRect(find.byType(Slider));
+    final x = track.left + 20 + (track.width - 40) * 6.5 / doc.last;
+    expect(tester.getCenter(find.text("M")).dx, closeTo(x, .1));
+    expect(
+      tester.widget<Text>(find.text("M")).style!.color,
+      isNot(tester.widget<Text>(find.text("J")).style!.color),
+    );
+    final gesture = await tester.startGesture(Offset(x - 5, track.center.dy));
+    await tester.pumpAndSettle();
+    expect(find.text("March"), findsOneWidget);
+    expect(find.text("Pages 10 and 11"), findsOneWidget);
+    expect(
+      tester.getCenter(find.text("March")).dy,
+      lessThan(tester.getCenter(find.text("Pages 10 and 11")).dy),
+    );
+    await gesture.up();
+    await tester.pumpAndSettle();
+    final label = tester
+        .widget<Slider>(find.byType(Slider))
+        .semanticFormatterCallback!;
+    expect(label(0), "Front cover");
+    expect(label(1), "Page 1");
+    expect(label(12), "Page 22");
+    expect(label(13), "Back cover");
+    tester.view.physicalSize = const Size(240, 540);
+    await tester.pumpAndSettle();
+    expect(find.text("A"), findsNothing);
+    expect(find.text("M"), findsOneWidget);
+    tester.view.physicalSize = const Size(844, 390);
+    await tester.pumpAndSettle();
+    expect(find.text("M"), findsNothing);
+    expect(find.text("March · Pages 10 and 11"), findsOneWidget);
+  });
+
+  testWidgets("Classic resizes the open month, undoes and expires the notice", (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 844);
+    addTearDown(tester.view.reset);
+    final deck = _Deck()..doc = _classic();
+    var undos = 0;
+    Document next(int pages) {
+      final doc = _classic(march: pages, length: 20 + pages);
+      doc.data["focus"] = pages == 6 ? 14 : 10;
+      return doc;
+    }
+
+    await tester.pumpWidget(
+      _app(
+        MonthPages(
+          deck: deck,
+          initialSpread: 6,
+          undo: () async {
+            undos++;
+            deck.doc = next(4);
+            return true;
+          },
+          edit: (page, change) async {
+            expect(page, 10);
+            expect(change["op"], "resizeMonth");
+            deck.doc = next(change["change"] == "grow" ? 6 : 4);
+            return true;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final text in [
+      "Front cover and page 1",
+      "January",
+      "March",
+      "April",
+      "Last page and back cover",
+      "24 of 100 pages",
+      "4 pages",
+      "14 of 18 photos",
+      "Pages 10 and 11",
+      "1 to 3 March",
+    ]) {
+      expect(find.text(text), findsOneWidget);
+    }
+    final add = find.byTooltip("Add two pages to March");
+    final subtract = find.byTooltip("Remove two pages from March");
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    expect(find.text("26 of 100 pages"), findsOneWidget);
+    expect(find.text("6 pages"), findsOneWidget);
+    expect(find.text("2 pages added from 23 March"), findsOneWidget);
+    await tester.tap(find.text("Undo"));
+    await tester.pumpAndSettle();
+    expect(undos, 1);
+    expect(find.text("Undo"), findsNothing);
+    expect(find.text("24 of 100 pages"), findsOneWidget);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    await tester.tap(subtract);
+    await tester.pumpAndSettle();
+    expect(find.text("2 pages removed from March"), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    expect(find.text("Undo"), findsNothing);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("March"));
+    await tester.pumpAndSettle();
+    expect(find.text("Undo"), findsNothing);
+    expect(find.text("Pages 10 and 11"), findsNothing);
+    expect(find.byType(PageImage), findsNWidgets(4 + 8 + 6 + 2));
+    await tester.tap(find.text("April"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip("Add two pages to April"));
+    await tester.pumpAndSettle();
+    expect(find.text("26 of 100 pages"), findsOneWidget);
+  });
+
+  testWidgets(
+    "Classic opens in view, enforces both limits and drops the last pair of a month",
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(832, 384);
+      addTearDown(tester.view.reset);
+      final deck = _Deck()..doc = _classic(length: 100);
+      final host = GlobalKey();
+      await tester.pumpWidget(_app(SizedBox(key: host)));
+      final result = showEditorSheet<int>(
+        context: host.currentContext!,
+        builder: (_) => MonthPages(
+          deck: deck,
+          initialSpread: 8,
+          undo: () async => false,
+          edit: (page, change) async {
+            expect(page, 15);
+            expect(change, {"op": "removeSpread"});
+            deck.doc = _classic(length: 98, april: false)..data["focus"] = 14;
+            return true;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getSize(find.byType(MonthPages)), const Size(420, 384));
+      expect(find.text("April").hitTestable(), findsOneWidget);
+      bool enabled(String tip) =>
+          tester
+              .widget<IconButton>(
+                find.ancestor(
+                  of: find.byTooltip(tip),
+                  matching: find.byType(IconButton),
+                ),
+              )
+              .onPressed !=
+          null;
+      expect(enabled("Add two pages to April"), isFalse);
+      expect(enabled("Remove two pages from April"), isFalse);
+      await tester.ensureVisible(find.text("March"));
+      await tester.tap(find.text("March"));
+      await tester.pumpAndSettle();
+      expect(find.text("Pages 14 and 15"), findsNothing);
+      expect(enabled("Add two pages to March"), isFalse);
+      expect(enabled("Remove two pages from March"), isTrue);
+      await tester.ensureVisible(find.text("April"));
+      await tester.tap(find.text("April"));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip("Remove these two pages"));
+      await tester.pumpAndSettle();
+      expect(find.text("April"), findsNothing);
+      await tester.ensureVisible(find.text("January"));
+      await tester.tap(find.text("January"));
+      await tester.pumpAndSettle();
+      expect(enabled("Add two pages to January"), isFalse);
+      await tester.tap(find.text("Pages 2 and 3"));
+      await tester.pumpAndSettle();
+      expect(await result, 3);
+    },
+  );
+
+  testWidgets("Classic pins openers and limits edits to the selected months", (
+    tester,
+  ) async {
+    final deck = _Deck()..doc = _classic(march: 2, april: false);
+    final doc = deck.doc;
+    final edits = <Json>[];
+    await tester.pumpWidget(
+      _app(
+        MonthPages(
+          deck: deck,
+          initialSpread: 2,
+          undo: () async => false,
+          edit: (page, change) async {
+            edits.add({"page": page, ...change});
+            return false;
+          },
+        ),
+      ),
+    );
+    expect(find.byType(ReorderableListView), findsNothing);
+    expect(doc.canInsert(3), isFalse);
+    expect(doc.canInsert(10), isTrue);
+    expect(doc.canRemove(10), isTrue);
+    expect(doc.canRemove(12), isFalse);
+    final remove = find.byTooltip("Remove these two pages");
+    await tester.tap(remove.first);
+    await tester.pumpAndSettle();
+    expect(edits, isEmpty);
+    await tester.tap(remove.at(1));
+    await tester.pumpAndSettle();
+    expect(edits.single, {"page": 5, "op": "removeSpread"});
+    edits.clear();
+    await tester.pumpWidget(
+      _app(
+        PhotoTray(
+          doc: doc,
+          trip: null,
+          page: 3,
+          replace: null,
+          files: {13: _photo(1, 4), 14: _photo(2, 8)},
+          thumbnail: (id) => Text("Photo $id"),
+          onPage: (_) {},
+          onEdit: edits.add,
+        ),
+      ),
+    );
+    await tester.tap(find.text("Photo 13"));
+    await tester.pumpAndSettle();
+    expect(
+      find.text("January is full. Replace a photo on a page instead."),
+      findsOneWidget,
+    );
+    await tester.tap(find.text("Add as new pages"), warnIfMissed: false);
+    expect(edits, isEmpty);
+    await tester.tap(find.text("Photo 13"));
+    await tester.tap(find.text("Feb · 1"));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("Photo 14"));
+    await tester.pumpAndSettle();
+    expect(find.text("Add to this page"), findsNothing);
+    expect(edits, isEmpty);
+    await tester.tap(find.text("Add as new pages"));
+    expect(edits.single, {
+      "op": "addPages",
+      "photos": ["14"],
+    });
   });
 
   testWidgets("only paired interior rows can be dragged or removed", (
@@ -2518,40 +3701,247 @@ void main() {
     },
   );
 
+  testWidgets(
+    "landscape page lands between the rail and scrollable layout choices",
+    (tester) async {
+      final deck = _Deck();
+      final choices = deck.doc.layouts;
+      for (var i = 2; i <= 12; i++) {
+        choices.add({...choices[3], "key": "pair-$i"});
+      }
+      final zoom = AnimationController(vsync: tester);
+      addTearDown(zoom.dispose);
+      final edits = <Json>[];
+      await _showEditor(
+        tester,
+        (_, change) => edits.add(change),
+        fixture: deck,
+        progress: zoom,
+      );
+      tester.view.physicalSize = const Size(832, 384);
+      const padding = FakeViewPadding(left: 24, top: 24, right: 48, bottom: 16);
+      tester.view.viewPadding = padding;
+      tester.view.padding = padding;
+      const safe = Rect.fromLTRB(24, 24, 784, 368);
+      await tester.pumpAndSettle();
+      zoom.value = .9999;
+      await tester.pump();
+      final landing = tester.getRect(find.byType(RawImage));
+      zoom.value = 1;
+      await tester.pumpAndSettle();
+      final page = tester.getRect(target);
+      expect((landing.center - page.center).distance, lessThan(.1));
+      expect(landing.width, closeTo(page.width, .1));
+      expect(page.size, const Size.square(328));
+      expect(find.byType(PageImage), findsNothing);
+      expect(find.text("Page 4 · Lisbon", findRichText: true), findsOneWidget);
+      expect(find.text("Crop"), findsNothing);
+      final first = scaledFrame(
+        deck.doc.frames(4).first,
+        page.width,
+      ).shift(page.topLeft);
+      expect(addCaption, findsNWidgets(2));
+      for (final text in tester.renderObjectList<RenderBox>(addCaption)) {
+        expect(
+          (text.localToGlobal(Offset.zero) & text.size).overlaps(first),
+          isFalse,
+        );
+      }
+      await tester.tapAt(first.center);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(target), page);
+      final parts = [
+        find.byType(EditorHeader),
+        target,
+        find.byType(EditorTitle),
+        find.byType(PageLayouts),
+        find.byType(EditorBar).first,
+        find.byType(EditorBar).last,
+      ];
+      for (final (i, part) in parts.indexed) {
+        final bounds = tester.getRect(part);
+        expect(bounds.intersect(safe), bounds);
+        for (final other in parts.skip(i + 1)) {
+          expect(
+            bounds.overlaps(tester.getRect(other)),
+            isFalse,
+            reason: "$part and $other",
+          );
+        }
+      }
+      for (final finder in [
+        for (final label in ["Back", "Undo", "Redo"]) find.byTooltip(label),
+        for (final label in [
+          "Crop",
+          "Replace",
+          "Rotate",
+          "Remove",
+          "Add photo",
+          "Caption",
+          "Shuffle",
+          "Page",
+        ])
+          find.ancestor(
+            of: find.text(label),
+            matching: find.byType(EditorTool),
+          ),
+      ]) {
+        final bounds = tester.getRect(finder);
+        expect(bounds.shortestSide, greaterThanOrEqualTo(44));
+        expect(bounds.intersect(safe), bounds);
+      }
+      for (var i = 1; i <= 12; i++) {
+        final item = find.bySemanticsLabel("Layout $i");
+        await tester.ensureVisible(item);
+        await tester.pumpAndSettle();
+        expect(tester.getSize(item), const Size.square(64));
+        await tester.tap(item);
+        expect(edits.last["key"], i == 1 ? "pair" : "pair-$i");
+      }
+      await tester.drag(target, const Offset(300, 0));
+      await tester.pumpAndSettle();
+      expect(find.text("Page 3 · Lisbon", findRichText: true), findsOneWidget);
+      expect(find.text("Crop"), findsNothing);
+    },
+  );
+
+  testWidgets(
+    "landscape take-out target stays clear of the page and does not auto-turn",
+    (tester) async {
+      final edits = <Json>[];
+      await _showEditor(tester, (_, change) => edits.add(change));
+      tester.view.physicalSize = const Size(832, 384);
+      tester.view.padding = const FakeViewPadding(right: 48);
+      await tester.pumpAndSettle();
+      final page = tester.getRect(target);
+      final start = page.centerLeft + Offset(page.width * .25, 0);
+      for (final remove in [false, true]) {
+        final gesture = await tester.startGesture(start);
+        await tester.pump(const Duration(milliseconds: 550));
+        await tester.pump();
+        final out = tester.getRect(
+          find.text("Drop here to take it out of the book"),
+        );
+        expect(out.left, greaterThan(page.right));
+        expect(out.right, lessThanOrEqualTo(784));
+        await gesture.moveTo(
+          remove ? out.center : Offset(start.dx, page.bottom - 80),
+        );
+        await tester.pump(const Duration(milliseconds: 600));
+        await gesture.up();
+        await tester.pumpAndSettle();
+        expect(
+          find.text("Page 4 · Lisbon", findRichText: true),
+          findsOneWidget,
+        );
+        expect(
+          edits,
+          remove
+              ? [
+                  {"op": "remove", "slot": 0},
+                ]
+              : isEmpty,
+        );
+      }
+    },
+  );
+
+  testWidgets(
+    "landscape crop and selection survive rotation without moving the page",
+    (tester) async {
+      await _showEditor(tester, (_, _) {});
+      final position = tester.getRect(target);
+      await tester.tapAt(position.centerLeft + Offset(position.width * .25, 0));
+      await tester.pumpAndSettle();
+      tester.view.physicalSize = const Size(832, 384);
+      await tester.pumpAndSettle();
+      final page = tester.getRect(target);
+      await tester.tap(find.text("Crop"));
+      await tester.pumpAndSettle();
+      final crop = find.byType(InlineCrop);
+      final state = tester.state(crop);
+      expect(tester.getRect(find.byType(PageView)), page);
+      for (final label in ["Reset", "Done"]) {
+        final button = find.ancestor(
+          of: find.text(label),
+          matching: find.byType(ButtonComponent),
+        );
+        expect(tester.getTopLeft(button).dx, greaterThan(page.right));
+        expect(tester.getSize(button).height, greaterThanOrEqualTo(44));
+      }
+      final photo = find.descendant(of: crop, matching: find.byType(RawImage));
+      await tester.drag(photo, const Offset(36, 0));
+      await tester.pumpAndSettle();
+      final moved = tester.getRect(photo);
+      for (final size in [const Size(384, 832), const Size(832, 384)]) {
+        tester.view.physicalSize = size;
+        await tester.pumpAndSettle();
+        expect(tester.state(crop), same(state));
+      }
+      expect(tester.getRect(photo), moved);
+      await tester.tap(find.text("Reset"));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(photo), isNot(moved));
+      await tester.tap(find.byTooltip("Back"));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(target), page);
+      expect(find.text("Crop"), findsOneWidget);
+    },
+  );
+
+  testWidgets("landscape full bleed keeps caption entry off the photo", (
+    tester,
+  ) async {
+    final deck = _Deck();
+    deck.doc.pages[2]["layout"] = "1-full";
+    await _showEditor(tester, (_, _) {}, initialPage: 2, fixture: deck);
+    tester.view.physicalSize = const Size(832, 384);
+    await tester.pumpAndSettle();
+    expect(addCaption, findsNothing);
+    await tester.tap(find.text("Caption"));
+    await tester.pumpAndSettle();
+    expect(ink(tester).field, "top");
+    await tester.ensureVisible(addCaption);
+    await tester.pumpAndSettle();
+    await tester.tap(addCaption);
+    await tester.pumpAndSettle();
+    expect(ink(tester).field, "bottom");
+  });
+
   testWidgets("landscape keeps the bar and active line above the keyboard", (
     tester,
   ) async {
     await _showEditor(tester, (_, _) {});
-    tester.view.physicalSize = const Size(808, 360);
+    tester.view.physicalSize = const Size(832, 384);
     await tester.pumpAndSettle();
     final normal = tester.getRect(target);
-    final header = tester.getRect(find.byType(EditorHeader));
+    final back = tester.getRect(find.byTooltip("Back"));
     await tester.tap(addCaption.last);
     await tester.pumpAndSettle();
     await keyboard(tester, 200);
-    expect(tester.getRect(find.byType(EditorHeader)), header);
+    expect(tester.getRect(find.byTooltip("Back")), back);
     final rect = tester.getRect(target);
     expect(rect.size, normal.size);
     final area = tester.getRect(bar);
-    expect(area.bottom, 160);
+    expect(area.bottom, 184);
     expect(area.top, greaterThanOrEqualTo(0));
     expect(
       rect.top + rect.height * .95,
-      inInclusiveRange(header.bottom, area.top),
+      inInclusiveRange(normal.top, area.top),
     );
     expect(tester.getBottomLeft(field).dy + 22, lessThanOrEqualTo(area.bottom));
     final viewport = find
         .ancestor(of: target, matching: find.byType(ClipRect))
         .last;
-    expect(tester.getTopLeft(viewport).dy, header.bottom);
+    expect(tester.getTopLeft(viewport).dy, normal.top);
     for (final item in [find.byTooltip("Discard"), field, find.text("Done")]) {
       expect(tester.getTopLeft(item).dy, greaterThanOrEqualTo(area.top));
       expect(tester.getBottomRight(item).dy, lessThanOrEqualTo(area.bottom));
     }
     await tester.enterText(field, "East");
     await tester.dragFrom(
-      Offset(rect.center.dx, (area.top + header.bottom) / 2),
-      const Offset(0, 100),
+      Offset(rect.center.dx, (area.top + normal.top) / 2),
+      const Offset(0, 300),
     );
     await tester.pumpAndSettle();
     expect(tester.getRect(bar), area);
@@ -2568,21 +3958,23 @@ void main() {
   });
 
   testWidgets(
-    "short landscape reserves space for both the header and title bar",
+    "a tall keyboard covers the landscape page without shrinking it or the title controls",
     (tester) async {
       await _showEditor(tester, (_, _) {}, initialPage: 0, editingTitle: true);
       tester.view.physicalSize = const Size(760, 316);
-      final header = find.byType(EditorHeader);
+      await tester.pumpAndSettle();
+      final page = tester.getRect(find.byType(PageView));
       for (final space in [96.0, 80.0, 64.0]) {
         await keyboard(tester, 316 - space);
         for (final title in ["Lisbon", "Lisbon🎉", "West" * 30]) {
           await tester.enterText(field, title);
           await tester.pump();
           final bounds = tester.getRect(bar);
-          expect(tester.getTopLeft(header).dy, 0);
+          expect(tester.getRect(find.byType(PageView)), page);
+          expect(page.width, 300);
           expect(
-            tester.getBottomRight(header).dy,
-            lessThanOrEqualTo(bounds.top),
+            tester.getSize(find.byTooltip("Discard")).shortestSide,
+            greaterThanOrEqualTo(44),
           );
           expect(bounds.bottom, closeTo(space, .01));
           expect(tester.getRect(find.text("Done")).height, greaterThan(10));

@@ -404,10 +404,11 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
     ),
   );
 
-  Widget _photoBar(int slot) {
+  Widget _photoBar(int slot, {bool inset = true}) {
     final s = context.strings;
     return EditorBar(
       dark: true,
+      inset: inset,
       child: Row(
         children: [
           EditorTool(
@@ -452,11 +453,12 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
     );
   }
 
-  Widget _tools(List<Json> layouts) {
+  Widget _tools(List<Json> layouts, {bool bottom = true}) {
     final s = context.strings;
     final fields = doc.captionFields(page);
     return EditorBar(
-      bottom: true,
+      bottom: bottom,
+      inset: false,
       child: Row(
         children: [
           if (doc.room(page) > 0)
@@ -483,7 +485,7 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
                 }),
               );
             }),
-          if (doc.canInsert || doc.paired(page))
+          if (doc.canInsert(page) || doc.canRemove(page))
             EditorTool(
               s.photobookPage,
               HugeIcons.strokeRoundedMoreHorizontal,
@@ -494,23 +496,78 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
     );
   }
 
-  Widget _content(List<Json> layouts) => LayoutBuilder(
+  Widget _layouts(List<Json> layouts, {bool grid = false}) => FadeTransition(
+    opacity: opacity,
+    child: PageLayouts(
+      grid: grid,
+      deck: widget.deck,
+      doc: doc,
+      page: page,
+      layouts: layouts,
+      onChoose: (key) => widget.edit(page, {"op": "layout", "key": key}),
+    ),
+  );
+
+  Widget _panel(List<Json> layouts) {
+    final editing = !composing && !moving;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: 44,
+          child: _fade(
+            ValueListenableBuilder(
+              valueListenable: text,
+              builder: (_, value, _) => EditorTitle(
+                widget.deck,
+                null,
+                page: page,
+                draft: widget.editingTitle && caption != null && !closing
+                    ? value.text.trim()
+                    : null,
+                moving: moving,
+                inline: true,
+              ),
+            ),
+          ),
+        ),
+        if (editing && selected != null)
+          _fade(_photoBar(selected!, inset: false)),
+        Expanded(
+          child: layouts.isEmpty
+              ? const SizedBox.shrink()
+              : Offstage(
+                  offstage: !editing,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: Spacing.sm),
+                    child: _layouts(layouts, grid: true),
+                  ),
+                ),
+        ),
+        if (editing) _fade(_tools(layouts, bottom: false)),
+      ],
+    );
+  }
+
+  Widget _content(List<Json> layouts, bool wide) => LayoutBuilder(
     builder: (context, box) {
       final typing = caption != null && !keyboardDismissed;
-      final edge = typing
+      final edge = wide && cropping
+          ? box.maxHeight
+          : typing || wide
           ? box.maxWidth
           : _pageEdge(box.biggest, layouts.isNotEmpty);
       return SingleChildScrollView(
         controller: typing ? scroll : null,
         reverse: typing && previewField != "top",
         clipBehavior: Clip.none,
-        padding: typing
+        padding: typing || wide
             ? EdgeInsets.zero
             : const EdgeInsets.only(top: Spacing.lg),
         child: Column(
           children: [
             Stack(
-              alignment: Alignment.topCenter,
+              alignment: wide ? Alignment.centerLeft : Alignment.topCenter,
               children: [
                 Offstage(
                   offstage: cropping && doc.isSpread(page),
@@ -544,6 +601,7 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
                   IgnorePointer(
                     ignoring: saving,
                     child: InlineCrop(
+                      landscape: wide,
                       edge: edge,
                       frame: doc.frames(page)[selected!],
                       slot: doc.slots(page)[selected!],
@@ -554,28 +612,15 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
                   ),
               ],
             ),
-            if (!composing && !moving)
+            if (!wide && !composing && !moving)
               SizedBox(
                 height: 84,
                 child: selected == null
                     ? null
                     : Center(child: _fade(_photoBar(selected!))),
               ),
-            if (layouts.isNotEmpty)
-              Offstage(
-                offstage: composing || moving,
-                child: FadeTransition(
-                  opacity: opacity,
-                  child: PageLayouts(
-                    deck: widget.deck,
-                    doc: doc,
-                    page: page,
-                    layouts: layouts,
-                    onChoose: (key) =>
-                        widget.edit(page, {"op": "layout", "key": key}),
-                  ),
-                ),
-              ),
+            if (!wide && layouts.isNotEmpty)
+              Offstage(offstage: composing || moving, child: _layouts(layouts)),
           ],
         ),
       );
@@ -585,6 +630,7 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final layouts = doc.layoutsFor(page);
+    final wide = MediaQuery.orientationOf(context) == Orientation.landscape;
     final barVisible = caption != null && !keyboardDismissed;
     return PopScope(
       canPop: false,
@@ -598,12 +644,14 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
           layouts.isNotEmpty,
           barVisible ? previewField : null,
           text,
+          safeBottom: wide ? MediaQuery.viewPaddingOf(context).bottom : null,
+          cropping: cropping,
         ),
         children: [
           LayoutId(
             id: _Part.header,
             child: _fade(
-              widget.editingTitle
+              widget.editingTitle && !wide
                   ? ValueListenableBuilder(
                       valueListenable: text,
                       builder: (_, value, _) => EditorHeader(
@@ -618,7 +666,8 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
                   : EditorHeader(
                       deck: widget.deck,
                       page: page,
-                      onBack: _back,
+                      rail: wide,
+                      onBack: widget.editingTitle ? _closeCaption : _back,
                       onHistory: composing || moving ? null : widget.history,
                       moving: moving,
                     ),
@@ -628,19 +677,22 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
             id: _Part.content,
             child: ClipRect(
               clipBehavior: barVisible ? Clip.hardEdge : Clip.none,
-              child: _content(layouts),
+              child: _content(layouts, wide),
             ),
           ),
-          LayoutId(
-            id: _Part.tools,
-            child: Visibility(
-              maintainState: true,
-              maintainAnimation: true,
-              maintainSize: true,
-              visible: !composing && !moving,
-              child: _fade(_tools(layouts)),
+          if (wide && !cropping)
+            LayoutId(id: _Part.tools, child: _panel(layouts))
+          else if (!wide)
+            LayoutId(
+              id: _Part.tools,
+              child: Visibility(
+                maintainState: true,
+                maintainAnimation: true,
+                maintainSize: true,
+                visible: !composing && !moving,
+                child: _fade(_tools(layouts)),
+              ),
             ),
-          ),
           if (barVisible)
             LayoutId(
               id: _Part.caption,
@@ -685,12 +737,21 @@ class _PageClip extends CustomClipper<Rect> {
 }
 
 class _EditorLayout extends MultiChildLayoutDelegate {
-  _EditorLayout(this.doc, this.page, this.layouts, this.caption, this.text)
-    : super(relayout: caption == "center" ? text : null);
+  _EditorLayout(
+    this.doc,
+    this.page,
+    this.layouts,
+    this.caption,
+    this.text, {
+    required this.safeBottom,
+    required this.cropping,
+  }) : super(relayout: caption == "center" ? text : null);
 
   final Document doc;
   final int page;
   final bool layouts;
+  final double? safeBottom;
+  final bool cropping;
   final String? caption;
   final TextEditingController text;
 
@@ -706,6 +767,38 @@ class _EditorLayout extends MultiChildLayoutDelegate {
       barTop -= bar.height;
       positionChild(_Part.caption, Offset(0, barTop));
     }
+    if (safeBottom case final bottom?) {
+      const left = Spacing.md + 44 + Spacing.md;
+      final height = size.height - bottom - 2 * Spacing.sm;
+      final width = size.width - left - Spacing.md;
+      final available = width - Spacing.lg;
+      final panel = (available / 2).clamp(5 * 44.0, 280.0);
+      final edge = math.min(height, available - panel);
+      final top = Spacing.sm + (height - edge) / 2;
+      final railHeight = math.min(height, math.max(0.0, barTop - Spacing.sm));
+      layoutChild(
+        _Part.header,
+        BoxConstraints.tightFor(width: 44, height: railHeight),
+      );
+      positionChild(_Part.header, const Offset(Spacing.md, Spacing.sm));
+      if (!cropping) {
+        layoutChild(
+          _Part.tools,
+          BoxConstraints.tightFor(width: available - edge, height: height),
+        );
+        positionChild(
+          _Part.tools,
+          Offset(left + edge + Spacing.lg, Spacing.sm),
+        );
+      }
+      var viewport = Rect.fromLTWH(left, top, cropping ? width : edge, edge);
+      if (hasChild(_Part.caption) && barTop - top >= 96) {
+        viewport = _captionViewport(edge, top, top, barTop).translate(left, 0);
+      }
+      layoutChild(_Part.content, BoxConstraints.tight(viewport.size));
+      positionChild(_Part.content, viewport.topLeft);
+      return;
+    }
     final header = layoutChild(_Part.header, row.copyWith(maxHeight: barTop));
     final tools = layoutChild(_Part.tools, row);
     positionChild(_Part.tools, Offset(0, size.height - tools.height));
@@ -716,24 +809,38 @@ class _EditorLayout extends MultiChildLayoutDelegate {
     var origin = Offset(0, header.height);
     if (hasChild(_Part.caption)) {
       final edge = _pageEdge(content, layouts);
-      final key = caption;
-      final bottom = key == null
-          ? 0.0
-          : key == "center"
-          ? measureCaption(doc, page, key, text.text).line.bottom
-          : captionBounds(doc, key, captionFrames(doc, page)).bottom;
-      final normal = header.height + Spacing.lg;
-      final top = math.min(normal, barTop - Spacing.sm - edge * bottom / 100);
-      final start = math.max(header.height, top);
-      final height = key == "top"
-          ? math.min(edge, barTop - start)
-          : edge + top - start;
-      content = Size(edge, math.max(0.0, height));
-      origin = Offset((size.width - edge) / 2, start);
+      final viewport = _captionViewport(
+        edge,
+        header.height + Spacing.lg,
+        header.height,
+        barTop,
+      );
+      content = viewport.size;
+      origin = Offset((size.width - edge) / 2, viewport.top);
     }
     layoutChild(_Part.content, BoxConstraints.tight(content));
     positionChild(_Part.header, Offset.zero);
     positionChild(_Part.content, origin);
+  }
+
+  Rect _captionViewport(
+    double edge,
+    double normal,
+    double minimum,
+    double barTop,
+  ) {
+    final key = caption;
+    final bottom = key == null
+        ? 0.0
+        : key == "center"
+        ? measureCaption(doc, page, key, text.text).line.bottom
+        : captionBounds(doc, key, captionFrames(doc, page)).bottom;
+    final top = math.min(normal, barTop - Spacing.sm - edge * bottom / 100);
+    final start = math.max(minimum, top);
+    final height = key == "top"
+        ? math.min(edge, barTop - start)
+        : edge + top - start;
+    return Rect.fromLTWH(0, start, edge, math.max(0.0, height));
   }
 
   @override
@@ -741,7 +848,9 @@ class _EditorLayout extends MultiChildLayoutDelegate {
       old.doc != doc ||
       old.page != page ||
       old.layouts != layouts ||
-      old.caption != caption;
+      old.caption != caption ||
+      old.safeBottom != safeBottom ||
+      old.cropping != cropping;
 }
 
 class PageTargets extends StatelessWidget {
@@ -829,7 +938,10 @@ class PageTargets extends StatelessWidget {
     final center = field == "center";
     final top = field == "top";
     final margin = captionMargin(field, frames);
-    final height = math.max(32.0, edge * margin / 100);
+    final wide = MediaQuery.orientationOf(context) == Orientation.landscape;
+    final space = edge * margin / 100;
+    if (wide && space < 20) return const SizedBox.shrink();
+    final height = math.max(wide ? 44.0 : 32.0, space);
     final empty = (doc.pages[page][field] as String).isEmpty;
     final hint = center ? s.photobookAddText : s.photobookAddCaption;
     return Positioned(
@@ -845,25 +957,31 @@ class PageTargets extends StatelessWidget {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () => onCaption(field),
-          child: Center(
-            child: empty || margin == 0
-                ? Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: .88),
-                      borderRadius: BorderRadius.circular(Radii.sm),
-                    ),
-                    child: Text(
-                      empty ? hint : doc.pages[page][field] as String,
-                      style: TextStyles.mini.copyWith(color: textLightLight),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  )
-                : null,
+          child: Padding(
+            padding: EdgeInsets.only(
+              top: wide && !top ? height - space : 0,
+              bottom: wide && top ? height - space : 0,
+            ),
+            child: Center(
+              child: empty || margin == 0
+                  ? Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: .88),
+                        borderRadius: BorderRadius.circular(Radii.sm),
+                      ),
+                      child: Text(
+                        empty ? hint : doc.pages[page][field] as String,
+                        style: TextStyles.mini.copyWith(color: textLightLight),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    )
+                  : null,
+            ),
           ),
         ),
       ),

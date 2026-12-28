@@ -3,7 +3,7 @@ use ente_frb_lib::session::{Session, SessionError};
 pub use ente_photobook::print::PrintError;
 use ente_photobook::{
     album,
-    editor::{Editor, Error, Snapshot},
+    editor::{Draft, Editor, Error, Snapshot, YearPhoto, YearSource},
     format::PRINT_EDGE,
     import, motion,
     print::{PrintInterrupt, PrintJob},
@@ -38,6 +38,13 @@ pub struct PhotobookFile {
     pub created_at_micros: i64,
     pub width: u32,
     pub height: u32,
+}
+
+pub struct PhotobookYearFile {
+    pub file: PhotobookFile,
+    pub month: u8,
+    pub day: u8,
+    pub favorite: bool,
 }
 
 pub struct PhotobookSlot {
@@ -89,6 +96,14 @@ fn snapshot(result: Result<Snapshot<'_>, Error>) -> String {
         .unwrap_or_else(|error| serde_json::json!({ "error": error }).to_string())
 }
 
+fn parse_draft(draft: Option<String>) -> Result<Option<Draft>, Error> {
+    draft
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| Error::Page)
+}
+
 impl PhotobookEditor {
     #[flutter_rust_bridge::frb(sync)]
     pub fn create() -> Self {
@@ -105,17 +120,42 @@ impl PhotobookEditor {
         might_belong: Vec<i64>,
         draft: Option<String>,
     ) -> String {
-        let draft = draft
-            .as_deref()
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|_| Error::Page);
-        snapshot(draft.and_then(|saved| {
+        snapshot(parse_draft(draft).and_then(|saved| {
             self.editor.open_album(
                 files.iter().map(PhotobookFile::album_file),
                 cover_id,
                 &title,
                 &might_belong,
+                saved,
+            )
+        }))
+    }
+
+    pub fn open_year(
+        &mut self,
+        files: Vec<PhotobookYearFile>,
+        year: i32,
+        cover_id: Option<i64>,
+        month_names: Vec<String>,
+        draft: Option<String>,
+    ) -> String {
+        let photos: Vec<_> = files
+            .iter()
+            .map(|f| YearPhoto {
+                file: f.file.album_file(),
+                month: f.month,
+                day: f.day,
+                favorite: f.favorite,
+            })
+            .collect();
+        snapshot(parse_draft(draft).and_then(|saved| {
+            self.editor.open_year(
+                YearSource {
+                    year,
+                    cover_id,
+                    month_names: &month_names,
+                    photos: &photos,
+                },
                 saved,
             )
         }))

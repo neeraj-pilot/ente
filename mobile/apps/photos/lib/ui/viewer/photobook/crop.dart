@@ -15,12 +15,14 @@ class InlineCrop extends StatefulWidget {
     required this.frame,
     required this.edge,
     required this.onDone,
+    this.landscape = false,
     super.key,
   });
   final Future<ui.Image?> Function() loadImage;
   final Json slot;
   final Rect frame;
   final double edge;
+  final bool landscape;
   final Future<void> Function(Json) onDone;
   @override
   State<InlineCrop> createState() => _CropState();
@@ -97,39 +99,40 @@ class _CropState extends State<InlineCrop> with SingleTickerProviderStateMixin {
     final frame = spread
         ? Rect.fromLTWH(0, 0, widget.edge, widget.edge / 2)
         : scaledFrame(widget.frame, widget.edge);
-    return Column(
+    final canvas = SizedBox(
+      width: widget.edge,
+      height: spread ? frame.height : widget.edge,
+      child: Stack(
+        children: [
+          const Positioned.fill(child: ColoredBox(color: Colors.black26)),
+          Positioned.fromRect(
+            rect: frame,
+            child: photo == null
+                ? Center(
+                    child: loading
+                        ? const CircularProgressIndicator()
+                        : ColoredBox(
+                            color: Colors.white,
+                            child: Text(
+                              s.photobookPhotoError,
+                              style: TextStyles.mini.copyWith(
+                                color: textBaseLight,
+                              ),
+                            ),
+                          ),
+                  )
+                : _frame(photo, frame.size),
+          ),
+        ],
+      ),
+    );
+    final controls = Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        SizedBox(
-          width: widget.edge,
-          height: spread ? frame.height : widget.edge,
-          child: Stack(
-            children: [
-              const Positioned.fill(child: ColoredBox(color: Colors.black26)),
-              Positioned.fromRect(
-                rect: frame,
-                child: photo == null
-                    ? Center(
-                        child: loading
-                            ? const CircularProgressIndicator()
-                            : ColoredBox(
-                                color: Colors.white,
-                                child: Text(
-                                  s.photobookPhotoError,
-                                  style: TextStyles.mini.copyWith(
-                                    color: textBaseLight,
-                                  ),
-                                ),
-                              ),
-                      )
-                    : _frame(photo, frame.size),
-              ),
-            ],
-          ),
-        ),
         const SizedBox(height: Spacing.md),
         Text(
           s.photobookCropHint,
+          textAlign: TextAlign.center,
           style: TextStyles.mini.copyWith(
             color: context.componentColors.textLight,
           ),
@@ -168,6 +171,18 @@ class _CropState extends State<InlineCrop> with SingleTickerProviderStateMixin {
         ),
       ],
     );
+    if (widget.landscape) {
+      return SizedBox(
+        height: widget.edge,
+        child: Row(
+          children: [
+            canvas,
+            Expanded(child: controls),
+          ],
+        ),
+      );
+    }
+    return Column(mainAxisSize: MainAxisSize.min, children: [canvas, controls]);
   }
 
   Widget _frame(ui.Image photo, Size size) {

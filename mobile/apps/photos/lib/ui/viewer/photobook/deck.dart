@@ -20,6 +20,36 @@ ui.Rect frameRect(Json frame, [double scale = 1]) => ui.Rect.fromLTWH(
 ui.Rect scaledFrame(ui.Rect frame, double edge) =>
     frame.topLeft * (edge / 100) & (frame.size * (edge / 100));
 
+class BookMonth {
+  BookMonth(Json data)
+    : number = data['number'] as int,
+      name = data['name'] as String,
+      start = data['start'] as int,
+      total = data['total'] as int,
+      unused = data['unused'] as int,
+      canShrink = data['can_shrink'] as bool,
+      days = [
+        for (final range in data['days'] as List)
+          range == null ? null : (range[0] as int, range[1] as int),
+      ];
+
+  final int number, start, total, unused;
+  final String name;
+  final bool canShrink;
+  final List<(int, int)?> days;
+  int get count => days.length * 2;
+  int get end => start + count;
+
+  String? date(int page, StringsLocalizations s) {
+    final range = days[(page - start) ~/ 2];
+    if (range == null) return null;
+    final (first, last) = range;
+    return first == last
+        ? s.photobookDay(day: first, month: name)
+        : s.photobookDays(first: first, last: last, month: name);
+  }
+}
+
 class Document {
   Document(this.data);
   factory Document.parse(String reply) {
@@ -47,12 +77,45 @@ class Document {
   };
   int room(int i) {
     if (i == pages.length - 1 || isSpread(i)) return 0;
-    return (i == 0 ? 1 : 4) - slots(i).length;
+    return (i == 0 || opener(i) ? 1 : 4) - slots(i).length;
   }
 
   bool paired(int i) => i >= 2 && i < pages.length - 2;
-  bool get canInsert => pages.length < 100;
-  bool get canRemove => pages.length > 24;
+  bool get classic => book['year'] != null;
+  bool opener(int page) => pages[page]['month'] != null;
+  bool isHeading(int page, String field) =>
+      page == 0 || (opener(page) && field == 'top');
+
+  late final months = [
+    if (classic)
+      for (final row in (data['months'] as List? ?? const []).cast<Json>())
+        BookMonth(row),
+  ];
+  late final monthPages = {for (final m in months) m.number: m.count};
+  BookMonth? monthAt(int page) =>
+      months.firstWhereOrNull((m) => m.start <= page && page < m.end);
+
+  bool canInsert(int page) =>
+      pages.length < 100 && (!classic || (monthAt(page)?.count ?? 8) < 8);
+
+  bool canRemove(int page) {
+    if (!paired(page)) return false;
+    if (!classic) return pages.length > 24;
+    final month = monthAt(page);
+    return month != null && (month.start != (page & ~1) || month.count == 2);
+  }
+
+  ({int? fullMonth, bool bookFull}) pageLimits(Map<int, int> counts) {
+    var total = pages.length;
+    int? fullMonth;
+    for (final MapEntry(key: month, value: photos) in counts.entries) {
+      final existing = monthPages[month] ?? 0;
+      final added = 2 * ((photos + (existing == 0 ? 3 : 0) + 7) ~/ 8);
+      if (existing + added > 8) fullMonth ??= month;
+      total += added;
+    }
+    return (fullMonth: fullMonth, bookFull: pages.length >= 100 || total > 100);
+  }
 
   int get last => faces.length ~/ 2;
   int get focus => data['focus'] as int;
@@ -79,6 +142,7 @@ class Document {
     if (page < 2 || page >= pages.length - 2 || slots(page).length != 1) {
       return false;
     }
+    if (opener(page & ~1)) return false;
     final other = page ^ 1;
     return slots(other).isEmpty && pages[other]['center'] == '';
   }
@@ -92,11 +156,15 @@ class Document {
   List<Json> layoutsFor(int page) {
     final count = slots(page).length;
     if (count == 0 || isSpread(page)) return const [];
+    if (opener(page) &&
+        (pages[page]['top'] != '' || pages[page]['bottom'] != '')) {
+      return const [];
+    }
     return layouts
         .where(
           (layout) =>
               (layout['frames'] as List).length == count &&
-              (page == 0 || layout['cover_only'] == false),
+              (page == 0 || opener(page) || layout['cover_only'] == false),
         )
         .toList();
   }
@@ -206,7 +274,7 @@ abstract class Deck extends ChangeNotifier {
 
   set reading(bool reading) {
     _reading = reading;
-    if (reading) unawaited(_pump());
+    unawaited(_pump());
   }
 
   void enlarge(int? page) {
@@ -335,10 +403,12 @@ abstract class Deck extends ChangeNotifier {
     final failed = <(int, int)>{};
     bool needsSharp(int i) {
       final size = _size(i);
+      final width = pages[i]?.image.width ?? 0;
       return size > 0 &&
           !failed.contains((i, size)) &&
           (_pendingRefresh.containsKey(i) ||
-              (pages[i]?.image.width ?? 0) < size);
+              width < size ||
+              (!_reading && width > size));
     }
 
     bool needsSmall(int i) =>
@@ -397,7 +467,7 @@ abstract class Deck extends ChangeNotifier {
         }
         if (image == null ||
             (sharp != null &&
-                (_pendingRefresh[page] != refresh || size > _size(page)))) {
+                (_pendingRefresh[page] != refresh || size != _size(page)))) {
           if (image == null) failed.add((page, size));
           image?.dispose();
           continue;

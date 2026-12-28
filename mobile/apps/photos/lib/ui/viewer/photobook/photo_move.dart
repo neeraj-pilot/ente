@@ -54,8 +54,20 @@ class _PhotoMoveState extends State<PhotoMove> {
       scaledFrame(frame, page.width).shift(page.topLeft).intersect(page),
   ];
 
-  Rect _out(Size size) =>
-      Rect.fromLTWH(16, size.height - 112, size.width - 32, 68);
+  Rect _out(Size size) {
+    if (size.width > size.height) {
+      final page = _page;
+      final view = View.of(context);
+      final right = view.padding.right / view.devicePixelRatio;
+      return Rect.fromLTRB(
+        page.right + Spacing.lg,
+        page.bottom - 68,
+        size.width - right - Spacing.md,
+        page.bottom,
+      );
+    }
+    return Rect.fromLTWH(16, size.height - 112, size.width - 32, 68);
+  }
 
   void _start(LongPressStartDetails event) {
     final page = _page;
@@ -83,7 +95,10 @@ class _PhotoMoveState extends State<PhotoMove> {
     final p = event.globalPosition;
     point.value = p;
     final page = _page;
-    final next = p.dy < page.top || p.dy > page.bottom
+    final next =
+        p.dy < page.top ||
+            p.dy > page.bottom ||
+            _out(MediaQuery.sizeOf(context)).contains(p)
         ? 0
         : p.dx < page.left + 26
         ? -1
@@ -169,6 +184,8 @@ class _PhotoMoveState extends State<PhotoMove> {
     final page = _page;
     final colors = context.componentColors;
     final s = context.strings;
+    final wide = size.width > size.height;
+    final out = _out(size);
     final change = _change(p, size);
     final swap = change?["op"] == "swap";
     final hint = switch (change?["op"]) {
@@ -225,7 +242,7 @@ class _PhotoMoveState extends State<PhotoMove> {
               ),
             ),
         Positioned.fromRect(
-          rect: _out(size),
+          rect: out,
           child: Container(
             decoration: BoxDecoration(
               color: change?["op"] == "remove"
@@ -274,9 +291,9 @@ class _PhotoMoveState extends State<PhotoMove> {
             ),
           ),
         Positioned(
-          top: page.top - 20,
-          left: 0,
-          right: 0,
+          top: wide ? out.top - 32 : page.top - 20,
+          left: wide ? out.left : 0,
+          right: wide ? size.width - out.right : 0,
           child: Center(
             child: Text(
               hint,

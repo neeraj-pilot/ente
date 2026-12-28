@@ -88,10 +88,18 @@ Future<List<Photobook>> loadYearBooks(StringsLocalizations strings) async {
             year,
           );
           if (!context.mounted) return;
+          final month = DateFormat.LLLL(strings.localeName);
           await openPhotobookEditor(
             context,
             BookSource(
               title: year.toString(),
+              year: (
+                number: year,
+                names: [
+                  for (var m = 1; m <= 12; m++)
+                    month.format(DateTime.utc(year, m)),
+                ],
+              ),
               draftKey: "year-$year",
               coverID: summary.cover.uploadedFileID,
             ),

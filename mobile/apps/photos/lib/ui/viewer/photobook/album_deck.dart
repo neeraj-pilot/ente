@@ -10,6 +10,7 @@ import "package:photos/core/configuration.dart";
 import "package:photos/models/file/file.dart";
 import "package:photos/module/download/file.dart";
 import "package:photos/module/download/thumbnail.dart";
+import "package:photos/services/favorites_service.dart";
 import "package:photos/src/rust/api/memories_api.dart" show TripBook;
 import "package:photos/src/rust/api/photobook_api.dart";
 import "package:photos/ui/viewer/photobook/deck.dart";
@@ -21,11 +22,13 @@ class BookSource {
     required this.draftKey,
     required this.coverID,
     this.trip,
+    this.year,
   });
   final String title;
   final String draftKey;
   final int? coverID;
   final TripBook? trip;
+  final ({int number, List<String> names})? year;
 }
 
 enum BookStatus { saved, saving, saveFailed, missing, previews }
@@ -58,19 +61,45 @@ class AlbumDeck extends Deck {
     String? draft;
     try {
       draft = await _drafts.read(_user, source.draftKey);
+      PhotobookFile photo(int id, EnteFile file) => PhotobookFile(
+        id: id,
+        fileType: file.fileType.index,
+        name: file.displayName,
+        createdAtMicros:
+            file.pubMagicMetadata?.editedTime ?? file.creationTime ?? 0,
+        width: file.width,
+        height: file.height,
+      );
+      if (source.year case final year?) {
+        final favorites = FavoritesService.instance;
+        await favorites.ready;
+        final yearFiles = <PhotobookYearFile>[];
+        for (final MapEntry(key: id, value: file) in files.entries) {
+          final date = file.galleryDateTime;
+          yearFiles.add(
+            PhotobookYearFile(
+              file: photo(id, file),
+              month: date.month,
+              day: date.day,
+              favorite: favorites.isFavoriteCache(file),
+            ),
+          );
+        }
+        return Document.parse(
+          await _editor.openYear(
+            files: yearFiles,
+            year: year.number,
+            monthNames: year.names,
+            coverId: source.coverID,
+            draft: draft,
+          ),
+        );
+      }
       return Document.parse(
         await _editor.open(
           files: [
             for (final MapEntry(key: id, value: file) in files.entries)
-              PhotobookFile(
-                id: id,
-                fileType: file.fileType.index,
-                name: file.displayName,
-                createdAtMicros:
-                    file.pubMagicMetadata?.editedTime ?? file.creationTime ?? 0,
-                width: file.width,
-                height: file.height,
-              ),
+              photo(id, file),
           ],
           coverId: source.coverID,
           title: source.title,

@@ -33,6 +33,9 @@ class FavoritesService {
   _collectionUpdatesSubscription;
 
   FavoritesService._privateConstructor();
+  late Future<void> _warming;
+  Future<void> get ready => _warming;
+
   Future<void> initFav() async {
     _config = Configuration.instance;
     _collectionsService = CollectionsService.instance;
@@ -54,7 +57,8 @@ class FavoritesService {
             }
           }
         });
-    await _warmUpCache();
+    _warming = _warmUpCache();
+    await _warming;
     Bus.instance.fire(FavoritesServiceInitCompleteEvent());
   }
 

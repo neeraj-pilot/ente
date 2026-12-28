@@ -21,7 +21,10 @@ class CaptionDock extends StatelessWidget {
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: LayoutBuilder(
         builder: (_, box) {
-          const header = 44.0;
+          final header =
+              MediaQuery.orientationOf(context) == Orientation.landscape
+              ? 0.0
+              : 44.0;
           const bar = 52.0;
           final scale = math.min(1.0, box.maxHeight / (header + bar));
           return FittedBox(
@@ -252,12 +255,13 @@ class TitleFormatter extends TextInputFormatter {
   text.trim(),
   captionBounds(doc, field, captionFrames(doc, page)),
   center: field == "center",
-  title: page == 0,
+  title: doc.isHeading(page, field),
 );
 
 List<Rect> captionFrames(Document doc, int page) {
-  if (doc.pages[page]["layout"] == "1-full" && doc.slots(page).isNotEmpty) {
-    final key = page == 0 ? "1-padded" : "1-moderate";
+  if ((doc.pages[page]["layout"] == "1-full" || doc.opener(page)) &&
+      doc.slots(page).isNotEmpty) {
+    final key = page == 0 || doc.opener(page) ? "1-padded" : "1-moderate";
     final layout = doc.layouts.firstWhere((v) => v["key"] == key);
     return [frameRect((layout["frames"] as List).single as Json)];
   }
@@ -370,7 +374,7 @@ class CaptionInk extends CustomPainter {
         key == field ? text.text.trim() : doc.pages[page][key] as String,
         frame,
         center: key == "center",
-        title: page == 0,
+        title: doc.isHeading(page, key),
         highlight: key == field ? highlight : null,
       );
     }

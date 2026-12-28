@@ -97,12 +97,12 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
   bool sheetOpen = false;
   bool cancelling = false;
   bool copyFailed = false;
+  bool exporting = false;
   bool _closed = false;
   bool _ready = false;
   bool _resultSeen = false;
   bool _started = false;
   Uri? _checkout;
-  Rect? _shareOrigin;
   PrintSession? _session;
   Completer<void>? _foreground;
   Future<void> Function()? dismissLeavePrompt;
@@ -111,8 +111,6 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
   bool get canShareCopy => !exporting && !running && _ready && _session!.hasPdf;
   bool get openingFailed => _checkout != null;
   bool get pdfFailed => stage == PrintStage.failed && (exporting || !_ready);
-  bool get sharingFailed => exporting && _ready;
-  bool get exporting => _shareOrigin != null;
   bool get running => switch (stage) {
     PrintStage.preparing ||
     PrintStage.uploading ||
@@ -192,7 +190,7 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
     _discard();
     error = null;
     unavailable = null;
-    _shareOrigin = null;
+    exporting = false;
     _set(PrintStage.review);
   }
 
@@ -206,60 +204,54 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
     _foreground = null;
   }
 
-  bool get _inPreview => deck.reading && !sheetOpen;
-
   Future<bool> _canLaunch() async {
-    if (_inPreview) return false;
+    bool allowed() =>
+        sheetOpen || (stage == PrintStage.opening && !deck.reading);
+    if (!allowed()) return false;
     await dismissLeavePrompt?.call();
     if (!cancelling &&
         WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
       _foreground = Completer<void>();
       await _foreground!.future;
     }
-    return !_inPreview;
+    return allowed();
   }
 
   void markResultSeen() {
-    if (_closed || !hasUnseenResult) return;
+    if (_closed || !sheetOpen || !hasUnseenResult) return;
     _resultSeen = true;
     notifyListeners();
   }
 
-  void show({Rect? shareOrigin}) {
-    if (shareOrigin != null) {
-      unawaited(share(shareOrigin));
-      return;
-    }
+  void closeSheet() {
+    sheetOpen = false;
     if (exporting && !running && !hasUnseenResult) reset();
+  }
+
+  void show() {
     if (stage == PrintStage.review && delivery != Delivery.checking) {
       unawaited(checkDelivery());
     }
   }
 
-  Future<void> share(Rect origin) {
+  Future<void> exportPdf() {
     if (running) return Future.value();
     if (delivery == Delivery.checking || delivery == Delivery.failed) {
       _discard();
     }
-    _shareOrigin = origin;
+    exporting = true;
     return run();
   }
 
-  Future<bool> _share(PrintSession session, Rect origin) async {
-    _set(PrintStage.sharing);
-    final launch = await _canLaunch();
-    session.checkActive();
-    if (!launch) return true;
-    final shown = await session.share(origin);
-    if (shown) _resultSeen = true;
-    return shown;
-  }
-
   Future<void> shareCopy(Rect origin) async {
-    if (!canShareCopy) return;
+    if (stage != PrintStage.pdfReady && !canShareCopy) return;
     final previous = stage;
+    final session = _session!;
+    _set(PrintStage.sharing);
     try {
-      copyFailed = !await _share(_session!, origin);
+      final launch = await _canLaunch();
+      session.checkActive();
+      if (launch) copyFailed = !await session.share(origin);
     } catch (_) {
       copyFailed = true;
     } finally {
@@ -301,8 +293,8 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
         session.checkActive();
         _ready = true;
       }
-      if (_shareOrigin case final origin?) {
-        if (await _share(session, origin)) result = PrintStage.pdfReady;
+      if (exporting) {
+        result = PrintStage.pdfReady;
       } else {
         while (percent < 100) {
           _started = true;
@@ -343,7 +335,7 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
 
   void _finish(PrintStage result) {
     unawaited(dismissLeavePrompt?.call());
-    if (_closed || cancelling) {
+    if (_closed || cancelling || (exporting && !sheetOpen && _resultSeen)) {
       cancelling = false;
       reset();
     } else {

@@ -4,7 +4,9 @@ import "dart:io";
 import "dart:typed_data";
 import "dart:ui" as ui;
 
+import "package:logging/logging.dart";
 import "package:material_ui/material_ui.dart";
+import "package:path/path.dart" as path;
 import "package:photos/core/configuration.dart";
 import "package:photos/service_locator.dart";
 import "package:photos/services/wake_lock_service.dart";
@@ -20,17 +22,47 @@ class PrintSession {
   final AlbumDeck deck;
   final _user = Configuration.instance.getUserID();
   final Document _book;
+  static const _prefix = "book-";
+  static final _active = <String>{};
+  static Directory get _temp =>
+      Directory(Configuration.instance.getTempDirectory());
+  static File _file(Directory folder) =>
+      File(path.join(folder.path, "photobook.pdf"));
   Directory? _folder;
-  File get _pdf => File("${_folder!.path}/photobook.pdf");
+  File get _pdf => _file(_folder!);
   bool get hasPdf => _folder != null && _pdf.existsSync();
   late final _job = _open();
   PhotobookInterrupt? _interrupt;
   bool _cancelled = false;
 
+  static Future<void> clearStalePdfs() async {
+    try {
+      await for (final folder in _temp.list(followLinks: false)) {
+        if (folder is Directory &&
+            path.basename(folder.path).startsWith(_prefix)) {
+          await _delete(folder, stale: true);
+        }
+      }
+    } on FileSystemException catch (error) {
+      Logger("PrintSession").warning("Could not list old PDFs", error);
+    }
+  }
+
+  static Future<void> _delete(Directory folder, {bool stale = false}) async {
+    try {
+      final pdf = _file(folder);
+      final exists = await pdf.exists();
+      if (stale && (!exists || _active.contains(folder.path))) return;
+      if (exists) await pdf.delete();
+      await folder.delete();
+    } on FileSystemException catch (error) {
+      Logger("PrintSession").warning("Could not clear print files", error);
+    }
+  }
+
   Future<PhotobookPrint> _open() async {
-    _folder = await Directory(
-      Configuration.instance.getTempDirectory(),
-    ).createTemp("book-");
+    final folder = _folder = await _temp.createTemp(_prefix);
+    _active.add(folder.path);
     checkActive();
     final job = await deck.printJob(_pdf.path);
     _interrupt = job.interrupt();
@@ -67,11 +99,8 @@ class PrintSession {
       _interrupt?.dispose();
       job?.dispose();
       if (_folder case final folder?) {
-        try {
-          await folder.delete(recursive: true);
-        } on FileSystemException {
-          // Photos also clears its temporary directory at startup and logout.
-        }
+        await _delete(folder);
+        _active.remove(folder.path);
       }
     }
   }
