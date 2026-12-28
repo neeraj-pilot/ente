@@ -1086,6 +1086,7 @@ Future<void> showDeleteSheet(
     isLocal: hasLocalFiles,
     isRemote: hasRemoteFiles,
     count: deletableFiles.length,
+    skippedSharedCount: filesSplit.ownedByOtherUsers.length,
     onDeleteFromLocal: () async {
       final didDelete = await deleteOnDeviceOnlyAction(context, deletableFiles);
       didDeleteLocalFiles = didDelete;
@@ -1223,6 +1224,7 @@ Future<bool?> showDeleteConfirmationSheet(
   required bool isLocal,
   required bool isRemote,
   required int count,
+  int skippedSharedCount = 0,
   required Future<bool> Function() onDeleteFromLocal,
   required Future<bool> Function() onDeleteFromRemote,
   required Future<bool> Function() onDeleteFromBoth,
@@ -1241,6 +1243,7 @@ Future<bool?> showDeleteConfirmationSheet(
       isRemote: isRemote,
       isTrashAction: isTrashAction,
       count: count,
+      skippedSharedCount: skippedSharedCount,
       onDeleteFromLocal: onDeleteFromLocal,
       onDeleteFromRemote: onDeleteFromRemote,
       onDeleteFromBoth: onDeleteFromBoth,
@@ -1253,6 +1256,7 @@ class _DeleteConfirmationSheet extends StatefulWidget {
   final bool isRemote;
   final bool isTrashAction;
   final int count;
+  final int skippedSharedCount;
   final Future<bool> Function() onDeleteFromLocal;
   final Future<bool> Function() onDeleteFromRemote;
   final Future<bool> Function() onDeleteFromBoth;
@@ -1262,6 +1266,7 @@ class _DeleteConfirmationSheet extends StatefulWidget {
     required this.isRemote,
     required this.isTrashAction,
     required this.count,
+    required this.skippedSharedCount,
     required this.onDeleteFromLocal,
     required this.onDeleteFromRemote,
     required this.onDeleteFromBoth,
@@ -1326,6 +1331,10 @@ class _DeleteConfirmationSheetState extends State<_DeleteConfirmationSheet> {
       body = l10n.someSelectedFilesBackedUpToEnte;
     } else if (widget.isRemote) {
       body = l10n.selectedFilesBackedUpToEnte;
+    }
+    if (widget.skippedSharedCount > 0) {
+      body +=
+          "\n\n(i) ${widget.skippedSharedCount} owned by others won't be deleted";
     }
     var deletePreference = DeletePreference.DeleteFromBoth;
     if (widget.isLocal && !widget.isRemote) {

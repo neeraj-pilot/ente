@@ -355,7 +355,8 @@ class _FileSelectionActionsWidgetState
             labelText: context.strings.delete,
             gridOrder: 3,
             onTap: anyOwnedFiles ? _onDeleteClick : null,
-            shouldShow: allOwnedFiles,
+            shouldShow:
+                allOwnedFiles || (flagService.internalUser && anyOwnedFiles),
             isCritical: true,
           ),
         );

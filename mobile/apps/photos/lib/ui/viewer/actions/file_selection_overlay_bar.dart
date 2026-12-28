@@ -171,7 +171,7 @@ class _FileSelectionOverlayBarState extends State<FileSelectionOverlayBar>
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        const Flexible(child: SelectAllButton()),
+                        const SelectAllButton(),
                         const SizedBox(width: components.Spacing.sm),
                         Flexible(
                           child: ActionBarWidget(
