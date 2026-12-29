@@ -91,12 +91,13 @@ class Document {
       for (final row in (data['months'] as List? ?? const []).cast<Json>())
         BookMonth(row),
   ];
-  late final monthPages = {for (final m in months) m.number: m.count};
+  late final monthNumbers = {for (final m in months) m.number};
   BookMonth? monthAt(int page) =>
       months.firstWhereOrNull((m) => m.start <= page && page < m.end);
 
+  int get pagesLeft => 100 - pages.length;
   bool canInsert(int page) =>
-      pages.length < 100 && (!classic || (monthAt(page)?.count ?? 8) < 8);
+      pagesLeft > 0 && (!classic || monthAt(page) != null);
 
   bool canRemove(int page) {
     if (!paired(page)) return false;
@@ -105,16 +106,13 @@ class Document {
     return month != null && (month.start != (page & ~1) || month.count == 2);
   }
 
-  ({int? fullMonth, bool bookFull}) pageLimits(Map<int, int> counts) {
-    var total = pages.length;
-    int? fullMonth;
+  bool canAddPages(Map<int, int> counts) {
+    var added = 0;
     for (final MapEntry(key: month, value: photos) in counts.entries) {
-      final existing = monthPages[month] ?? 0;
-      final added = 2 * ((photos + (existing == 0 ? 3 : 0) + 7) ~/ 8);
-      if (existing + added > 8) fullMonth ??= month;
-      total += added;
+      final slots = photos + (monthNumbers.contains(month) ? 0 : 3);
+      added += 2 * ((slots + 7) ~/ 8);
     }
-    return (fullMonth: fullMonth, bookFull: pages.length >= 100 || total > 100);
+    return pagesLeft > 0 && added <= pagesLeft;
   }
 
   int get last => faces.length ~/ 2;

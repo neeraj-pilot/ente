@@ -142,7 +142,7 @@ impl Book {
             self.remove_month_spread(at)?;
             return Ok(at.min(pages.end - 4));
         }
-        if pages.len() >= 8 || self.pages.len() >= MAX_PAGES {
+        if self.pages.len() >= MAX_PAGES {
             return Err(Error::Limit);
         }
         let mut seen = [false; 32];

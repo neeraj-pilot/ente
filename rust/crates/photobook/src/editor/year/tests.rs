@@ -185,7 +185,7 @@ fn opener_edits_and_rebuild_preserve_identity_dedication_and_placed_photos() {
         },
     )
     .unwrap();
-    assert!(e.edit(2, Edit::InsertSpread).is_err());
+    e.edit(2, Edit::InsertSpread).unwrap();
     let book = e.edit(2, Edit::Remove { slot: 0 }).unwrap().book;
     assert_eq!(book.pages[2].center, "Skiing");
     let book = e
@@ -208,19 +208,30 @@ fn opener_edits_and_rebuild_preserve_identity_dedication_and_placed_photos() {
     )
     .unwrap();
     e.edit(3, Edit::Remove { slot: 0 }).unwrap();
-    e.edit(10, caption("")).unwrap();
+    e.edit(12, caption("")).unwrap();
     let before = e.book().unwrap().clone();
     let book = e.edit(2, Edit::Regroup).unwrap().book;
     assert_eq!(runs(book), runs(&before));
     assert_eq!(book.placed(), before.placed());
     assert_eq!(book.pages[..3], before.pages[..3]);
-    assert_eq!(book.pages[10].top, "");
-    assert_eq!(book.pages[10].month, Some(2));
-    assert_eq!(book.pages[22..], before.pages[22..]);
+    assert_eq!(book.pages[12].top, "");
+    assert_eq!(book.pages[12].month, Some(2));
+    assert_eq!(book.pages[24..], before.pages[24..]);
 }
 
 fn resize(change: MonthChange) -> Edit {
     Edit::ResizeMonth { change }
+}
+
+#[test]
+fn a_month_can_grow_past_eight_pages_until_the_book_is_full() {
+    let mut e = year(&[30; 12], 20);
+    e.edit(10, resize(MonthChange::Shrink)).unwrap();
+    let grown = e.edit(2, resize(MonthChange::Grow)).unwrap();
+    assert_eq!(runs(grown.book)[0], (1, 10));
+    assert_eq!(grown.book.pages.len(), 100);
+    let result = e.edit(2, resize(MonthChange::Grow));
+    assert_eq!(result.err(), Some(Error::Limit));
 }
 
 #[test]

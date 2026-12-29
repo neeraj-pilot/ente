@@ -291,18 +291,13 @@ class _PhotoTrayState extends State<PhotoTray> {
     final months = doc.classic
         ? unusedMonths.destinations(selected)
         : <int, int>{};
-    final limits = doc.pageLimits(months);
+    final canAddPages = doc.canAddPages(months);
     String description() {
       if (!doc.classic) return s.photobookSelected(count: selected.length);
+      if (doc.pagesLeft == 0) return s.photobookBookFull;
+      if (!canAddPages) return s.photobookBookSpace;
       final format = DateFormat.LLLL(s.localeName);
       String name(int month) => format.format(DateTime.utc(2000, month));
-      if (doc.pages.length == 100) return s.photobookBookFull;
-      if (limits.fullMonth case final month?) {
-        return doc.monthPages[month] == 8
-            ? s.photobookMonthFull(month: name(month))
-            : s.photobookMonthSpace(month: name(month));
-      }
-      if (limits.bookFull) return s.photobookBookSpace;
       final names = months.keys.map(name).toList();
       return s.photobookMonthSelected(
         count: selected.length,
@@ -351,7 +346,7 @@ class _PhotoTrayState extends State<PhotoTray> {
               child: ButtonComponent(
                 label: s.photobookAddPages,
                 density: ButtonComponentDensity.compact,
-                isDisabled: limits.bookFull || limits.fullMonth != null,
+                isDisabled: !canAddPages,
                 onTap: () => add("addPages"),
               ),
             ),

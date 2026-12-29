@@ -398,7 +398,6 @@ impl Book {
             return Err(Error::Page);
         }
         let mut number = 0;
-        let mut start = 0;
         for (i, page) in self.pages.iter().enumerate() {
             if let Some(month) = page.month {
                 if !self.in_month(i)
@@ -410,9 +409,7 @@ impl Book {
                     return Err(Error::Page);
                 }
                 number = month;
-                start = i;
-            }
-            if self.in_month(i) && (number == 0 || i >= start + 8) {
+            } else if number == 0 && self.in_month(i) {
                 return Err(Error::Limit);
             }
         }

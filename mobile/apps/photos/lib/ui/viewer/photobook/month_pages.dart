@@ -73,7 +73,7 @@ class _MonthPagesState extends State<MonthPages> {
       busy = false;
       if (!ok) return;
       current = doc.spread(doc.focus);
-      if (!doc.monthPages.containsKey(open)) open = null;
+      if (!doc.monthNumbers.contains(open)) open = null;
       if (grow == null) return;
       final s = context.strings;
       final month = doc.monthAt(doc.focus)!;
@@ -201,17 +201,19 @@ class _MonthPagesState extends State<MonthPages> {
               ],
             ),
             const SizedBox(height: Spacing.sm),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Row(
-                children: [
-                  for (var i = month.start; i < month.end; i += 2) ...[
-                    if (i != month.start) const SizedBox(width: Spacing.sm),
-                    pageThumbnail(widget.deck, i, 25),
-                    pageThumbnail(widget.deck, i + 1, 25),
-                  ],
-                ],
-              ),
+            Wrap(
+              spacing: Spacing.sm,
+              runSpacing: Spacing.xs,
+              children: [
+                for (var i = month.start; i < month.end; i += 2)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      pageThumbnail(widget.deck, i, 25),
+                      pageThumbnail(widget.deck, i + 1, 25),
+                    ],
+                  ),
+              ],
             ),
           ],
         ),
