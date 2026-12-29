@@ -97,14 +97,7 @@ class RustMemoriesComputer implements MemoriesComputer {
     return memories.map(inputs.smartMemory).toList();
   }
 
-  Future<List<rust.TripBook>>? _tripBooks;
-
-  Future<List<rust.TripBook>> get tripBooks =>
-      _tripBooks ??= _computeTripBooks();
-
-  void clearTripBooks() => _tripBooks = null;
-
-  Future<List<rust.TripBook>> _computeTripBooks() async {
+  Future<List<rust.TripBook>> computeTripBooks() async {
     final userID = Configuration.instance.getUserID()!;
     final files = await getFilesAndMapForMemories(excludeScreenshots: true);
     return rust.computeTripBooks(

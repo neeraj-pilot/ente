@@ -107,7 +107,7 @@ Future<List<Photobook>> loadYearBooks(StringsLocalizations strings) async {
 Future<List<PhotobookTripYear>> loadTripBooks(
   StringsLocalizations strings,
 ) async {
-  final trips = await rustMemoriesComputer.tripBooks;
+  final trips = await rustMemoriesComputer.computeTripBooks();
   final covers = await getFilesAndMapForMemories(
     uploadedFileIDs: [for (final trip in trips) trip.coverId],
     excludeScreenshots: true,

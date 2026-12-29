@@ -268,7 +268,6 @@ class Configuration implements LockScreenHost, AccountSettingsHost {
     _key = null;
     _secretKey = null;
     clearAuthenticatedSession();
-    rustMemoriesComputer.clearTripBooks();
     await photobookDrafts.clear();
 
     await NotificationService.instance.clearAllScheduledNotifications(
