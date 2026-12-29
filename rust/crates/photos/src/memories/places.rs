@@ -78,7 +78,7 @@ impl Places {
         .then(|| biggest.country.clone())
     }
 
-    pub(super) fn base_name(&self, members: &[Located]) -> Option<String> {
+    pub(super) fn majority_city(&self, members: &[Located]) -> Option<String> {
         let tally = self.tally(members)?;
         (tally.biggest_count as f64 > members.len() as f64 / 2.0)
             .then(|| self.places[tally.biggest].city.clone())

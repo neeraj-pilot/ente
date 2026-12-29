@@ -1,4 +1,5 @@
 pub const SIZE_MM: f64 = 210.0;
+pub const PRINT_EDGE: u16 = (SIZE_MM * 300.0 / 25.4 + 0.5) as u16;
 pub const SAFE_MARGIN: f64 = 10.0 / SIZE_MM * 100.0;
 pub const COVER_INSET: f64 = 29.4 / SIZE_MM * 100.0;
 pub const MARGIN: f64 = 25.0 / SIZE_MM * 100.0;

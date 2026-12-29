@@ -7,6 +7,7 @@ enum WakeLockFor {
   largeBackupStandbyScreen,
   albumSlideshow,
   mlProgressBanner,
+  photobook,
   rewindVideoExport,
   rewindViewer,
   memoryVideoExport,

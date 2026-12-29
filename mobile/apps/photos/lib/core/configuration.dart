@@ -52,6 +52,7 @@ import "package:photos/services/machine_learning/similar_images_service.dart";
 import "package:photos/services/memory_share_service.dart";
 import 'package:photos/services/notification_key_service.dart';
 import "package:photos/services/notification_service.dart";
+import 'package:photos/services/photobook_drafts.dart';
 import 'package:photos/services/photos_contacts_service.dart';
 import 'package:photos/services/search_service.dart';
 import 'package:photos/services/sync/sync_service.dart';
@@ -85,6 +86,7 @@ class Configuration implements LockScreenHost, AccountSettingsHost {
 
   String? _cachedToken;
   late String _documentsDirectory;
+  late PhotobookDrafts photobookDrafts;
   String? _key;
   late SharedPreferences _preferences;
   String? _secretKey;
@@ -105,6 +107,7 @@ class Configuration implements LockScreenHost, AccountSettingsHost {
       );
       _documentsDirectory = (await getApplicationDocumentsDirectory()).path;
       final appSupportDirectory = await getApplicationSupportDirectory();
+      photobookDrafts = PhotobookDrafts(appSupportDirectory, getUserID);
       // Exclude Documents (SQLite, thumbnails, decrypted media) and Application
       // Support (ML models) from backups. They are server-derivable or must
       // remain within the device's E2EE boundary.
@@ -265,6 +268,7 @@ class Configuration implements LockScreenHost, AccountSettingsHost {
     _key = null;
     _secretKey = null;
     clearAuthenticatedSession();
+    await photobookDrafts.clear();
 
     await NotificationService.instance.clearAllScheduledNotifications(
       logLines: false,

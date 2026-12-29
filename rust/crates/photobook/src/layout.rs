@@ -56,7 +56,7 @@ pub fn best_variant(photos: &[Photo]) -> &'static str {
 
 const CYCLE: [usize; 8] = [2, 3, 1, 4, 2, 3, 1, 2];
 
-fn group_size(page: usize) -> usize {
+pub(crate) fn group_size(page: usize) -> usize {
     CYCLE[page % CYCLE.len()]
 }
 
@@ -84,15 +84,87 @@ pub fn ordered_indices(photos: &[Photo]) -> Vec<usize> {
     indices
 }
 
+pub(crate) const BURST_GAP_MS: u64 = 2_000;
+
+fn collapse_bursts(photos: &[Photo], indices: &[usize]) -> (Vec<usize>, Vec<usize>) {
+    let mut kept = Vec::new();
+    let mut collapsed = Vec::new();
+    let mut prev_time: Option<i64> = None;
+    for (pos, &index) in indices.iter().enumerate() {
+        let time = photos[index].date_taken_ms;
+        if prev_time.is_none_or(|prev| time.abs_diff(prev) >= BURST_GAP_MS) {
+            kept.push(pos);
+        } else {
+            collapsed.push(pos);
+        }
+        prev_time = Some(time);
+    }
+    (kept, collapsed)
+}
+
+fn pick_from_slice(slice: &[usize], count: usize) -> impl Iterator<Item = usize> {
+    (0..count).map(move |i| slice[(i as u64 * slice.len() as u64 / count as u64) as usize])
+}
+
+fn allocate_picks(slices: &[Vec<usize>], limit: usize) -> Vec<usize> {
+    let mut picks: Vec<usize> = slices
+        .iter()
+        .map(|slice| usize::from(!slice.is_empty()))
+        .collect();
+    let left = limit - picks.iter().sum::<usize>();
+    for _ in 0..left {
+        let best = slices
+            .iter()
+            .enumerate()
+            .filter(|&(i, slice)| picks[i] < slice.len())
+            .max_by(|&(a, slice_a), &(b, slice_b)| {
+                let lhs = slice_a.len() as u128 * (picks[b] + 1) as u128;
+                let rhs = slice_b.len() as u128 * (picks[a] + 1) as u128;
+                lhs.cmp(&rhs).then(b.cmp(&a))
+            });
+        if let Some((index, _)) = best {
+            picks[index] += 1;
+        }
+    }
+    picks
+}
+
 pub fn selected_indices(photos: &[Photo]) -> Vec<usize> {
     let indices = ordered_indices(photos);
     let limit = capacity(MAX_PAGES);
     if indices.len() <= limit {
         return indices;
     }
-    let interval = (indices.len() - 1) as f64 / (limit - 1) as f64;
-    (0..limit)
-        .map(|i| indices[(i as f64 * interval).round() as usize])
+    let (mut kept, collapsed) = collapse_bursts(photos, &indices);
+    if kept.len() <= limit {
+        kept.extend(pick_from_slice(&collapsed, limit - kept.len()));
+        kept.sort_unstable();
+        return kept.into_iter().map(|pos| indices[pos]).collect();
+    }
+    sample_over_time(photos, &indices, kept, limit)
+}
+
+pub(crate) fn sample_over_time(
+    photos: &[Photo],
+    indices: &[usize],
+    kept: Vec<usize>,
+    limit: usize,
+) -> Vec<usize> {
+    let start = photos[indices[kept[0]]].date_taken_ms;
+    let end = photos[indices[kept[kept.len() - 1]]].date_taken_ms;
+    let span = end.abs_diff(start);
+    let mut slices = vec![Vec::new(); limit];
+    for pos in kept {
+        let index = indices[pos];
+        let offset = photos[index].date_taken_ms.abs_diff(start);
+        let slice = (u128::from(offset) * limit as u128 / u128::from(span)) as usize;
+        slices[slice.min(limit - 1)].push(index);
+    }
+    let picks = allocate_picks(&slices, limit);
+    slices
+        .iter()
+        .zip(picks)
+        .flat_map(|(slice, count)| pick_from_slice(slice, count))
         .collect()
 }
 
@@ -115,7 +187,7 @@ fn crop_loss(photos: &[Photo], page: &Page) -> f64 {
         })
 }
 
-fn interior_pages(photos: &[Photo], mut indices: &[usize]) -> Vec<Page> {
+pub(crate) fn interior_pages(photos: &[Photo], mut indices: &[usize]) -> Vec<Page> {
     let mut pages = Vec::new();
     while !indices.is_empty() {
         let size = group_size(pages.len());
@@ -150,13 +222,22 @@ fn interior_pages(photos: &[Photo], mut indices: &[usize]) -> Vec<Page> {
     pages
 }
 
-fn assemble(photos: &[Photo], indices: &[usize], min_pages: usize) -> Vec<Page> {
+pub(crate) fn assemble(photos: &[Photo], indices: &[usize], min_pages: usize) -> Vec<Page> {
     let Some((&cover, interior)) = indices.split_first() else {
         return Vec::new();
     };
+    assemble_book(photos, Some(cover), interior, min_pages)
+}
+
+pub(crate) fn assemble_book(
+    photos: &[Photo],
+    cover: Option<usize>,
+    interior: &[usize],
+    min_pages: usize,
+) -> Vec<Page> {
     let mut pages = vec![Page {
-        variant: Some("1-full"),
-        photo_indices: vec![cover],
+        variant: cover.map(|_| "1-full"),
+        photo_indices: cover.into_iter().collect(),
     }];
     let grouped = interior_pages(photos, interior);
     let target = interior.len().min(min_pages.saturating_sub(2));

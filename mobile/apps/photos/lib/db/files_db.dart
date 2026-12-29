@@ -1828,6 +1828,133 @@ class FilesDB with SqlDbBase {
     return result;
   }
 
+  Future<Map<int, PhotobookSummary>> getPrintablePhotosByCollection(
+    Map<int, ({int? coverID, bool ascending})> albums,
+  ) async {
+    if (albums.isEmpty) return {};
+    final db = await sqliteAsyncDB;
+    final time = _ordersByLocalDateTime
+        ? columnLocalDateTime
+        : columnCreationTime;
+    final values = albums.entries
+        .map((entry) {
+          final album = entry.value;
+          return "(${entry.key}, ${album.coverID}, ${album.ascending ? 1 : -1})";
+        })
+        .join(",");
+    final rows = await db.getAll('''
+      WITH albums($columnCollectionID, cover_id, direction) AS (VALUES $values),
+      ranked AS (
+        SELECT $columnGeneratedID, $columnCollectionID, $columnFileType,
+          $columnCreationTime, ROW_NUMBER() OVER (
+            PARTITION BY $columnCollectionID
+            ORDER BY ($columnUploadedFileID = cover_id) DESC,
+              direction * $time, direction * $columnModificationTime, $columnGeneratedID
+          ) AS position
+        FROM albums JOIN $filesTable USING ($columnCollectionID)
+        WHERE $columnUploadedFileID != -1
+      ),
+      covers AS (
+        SELECT $columnGeneratedID, COUNT(*) AS photo_count,
+          MIN(CASE WHEN position = 1 THEN -$intMaxValue ELSE $columnCreationTime END)
+        FROM ranked
+        WHERE $columnFileType IN (${getInt(FileType.image)}, ${getInt(FileType.livePhoto)})
+        GROUP BY $columnCollectionID
+      )
+      SELECT $filesTable.*, photo_count
+      FROM covers JOIN $filesTable USING ($columnGeneratedID)
+    ''');
+    return _photobookSummaries(rows, columnCollectionID);
+  }
+
+  Future<Map<int, PhotobookSummary>> getPrintablePhotosByYear(
+    int userID,
+    Set<int> excludedCollections,
+  ) async {
+    final db = await sqliteAsyncDB;
+    final zone = _ordersByLocalDateTime ? "" : ", 'localtime'";
+    final rows = await db.getAll(
+      '''
+      WITH photos AS (${_yearBookPhotos(excludedCollections)}),
+      dated AS MATERIALIZED (
+        SELECT *, CAST(strftime('%Y', taken / 1000000 - (taken % 1000000 < 0),
+                                'unixepoch'$zone) AS INTEGER) AS year
+        FROM photos
+      ),
+      ranked AS (
+        SELECT $columnGeneratedID, year,
+          COUNT(*) OVER (PARTITION BY year) AS photo_count,
+          ROW_NUMBER() OVER (
+            PARTITION BY year ORDER BY taken, $columnUploadedFileID
+          ) AS position
+        FROM dated WHERE year IS NOT NULL
+      )
+      SELECT $filesTable.*, year, photo_count
+      FROM ranked JOIN $filesTable USING ($columnGeneratedID)
+      WHERE photo_count >= 10 AND position = photo_count / 2 + 1
+      ORDER BY year DESC
+    ''',
+      [userID],
+    );
+    return _photobookSummaries(rows, "year");
+  }
+
+  Future<List<EnteFile>> getPrintablePhotosForYear(
+    int userID,
+    Set<int> excludedCollections,
+    int year,
+  ) async {
+    final db = await sqliteAsyncDB;
+    final startOfYear = _ordersByLocalDateTime ? DateTime.utc : DateTime.new;
+    final rows = await db.getAll(
+      '''
+      WITH photos AS (${_yearBookPhotos(excludedCollections, inYear: true)})
+      SELECT $filesTable.* FROM photos JOIN $filesTable USING ($columnGeneratedID)
+      ORDER BY taken, photos.$columnUploadedFileID
+    ''',
+      [
+        userID,
+        startOfYear(year).microsecondsSinceEpoch,
+        startOfYear(year + 1).microsecondsSinceEpoch,
+      ],
+    );
+    return convertToFiles(rows);
+  }
+
+  String _yearBookPhotos(Set<int> excludedCollections, {bool inYear = false}) {
+    final time = _ordersByLocalDateTime
+        ? columnLocalDateTime
+        : columnCreationTime;
+    const name =
+        "COALESCE(json_extract($columnPubMMdEncodedJson, '\$.$editNameKey'), $columnTitle)";
+    return '''
+      SELECT $columnGeneratedID, $columnUploadedFileID, $time AS taken
+      FROM $filesTable
+      WHERE $columnOwnerID = ? AND $columnUploadedFileID != -1 AND $columnCollectionID != -1
+        ${inYear ? 'AND $time >= ? AND $time < ?' : ''}
+        AND $columnFileType IN (${getInt(FileType.image)}, ${getInt(FileType.livePhoto)})
+      GROUP BY $columnUploadedFileID
+      HAVING MAX(
+        $columnCollectionID IN (${excludedCollections.join(',')})
+        OR $columnMMdVisibility != $visibleVisibility
+        OR $name LIKE '%screenshot%' OR $name LIKE '%screen shot%'
+        OR COALESCE($columnDeviceFolder, '') LIKE '%screenshot%'
+        OR COALESCE($columnDeviceFolder, '') LIKE '%screen shot%'
+      ) = 0
+    ''';
+  }
+
+  Map<int, PhotobookSummary> _photobookSummaries(
+    List<Map<String, dynamic>> rows,
+    String key,
+  ) => {
+    for (final row in rows)
+      row[key] as int: (
+        count: row["photo_count"] as int,
+        cover: _getFileFromRow(row, withLocalDateTime: _ordersByLocalDateTime),
+      ),
+  };
+
   Future<Map<int, int>> getFileIDToCreationTime() async {
     final db = await instance.sqliteAsyncDB;
     final rows = await db.getAll('''
@@ -2770,6 +2897,8 @@ class FilesDB with SqlDbBase {
     return file;
   }
 }
+
+typedef PhotobookSummary = ({int count, EnteFile cover});
 
 typedef OwnedFileDate = ({int id, int localTime, FileType fileType});
 

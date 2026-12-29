@@ -23,7 +23,7 @@ pub enum AlbumEntry {
 }
 
 impl AlbumFile<'_> {
-    fn photo(&self) -> Option<Photo> {
+    pub(crate) fn photo(&self) -> Option<Photo> {
         match self.entry() {
             AlbumEntry::Image(photo) | AlbumEntry::LivePhoto(photo) => Some(photo),
             AlbumEntry::UnsupportedImage | AlbumEntry::Ignored => None,

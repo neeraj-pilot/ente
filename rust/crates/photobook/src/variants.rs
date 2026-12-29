@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 use crate::format::{COVER_INSET, H_GAP, MARGIN, V_GAP};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "editor", derive(serde::Serialize))]
 pub struct Frame {
     pub x: f64,
     pub y: f64,
@@ -160,6 +161,7 @@ fn staggered(reverse: bool) -> Vec<Frame> {
 }
 
 #[derive(Debug)]
+#[cfg_attr(feature = "editor", derive(serde::Serialize))]
 pub struct Variant {
     pub key: &'static str,
     pub mirror: Option<&'static str>,

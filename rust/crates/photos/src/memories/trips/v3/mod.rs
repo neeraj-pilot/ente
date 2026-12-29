@@ -421,7 +421,7 @@ fn center(points: &[Placed]) -> Coordinate {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use ente_location::{City, CityMatch, Coordinate, CountryCode};
 
     use crate::memories::calendar::MICROS_PER_DAY;
@@ -438,14 +438,14 @@ mod tests {
     const RIVERSIDE: (f64, f64) = (33.9533, -117.3962);
     const GYM_TOWARDS_ROTTERDAM: (f64, f64) = (52.10, 4.65);
     const LAS_VEGAS: (f64, f64) = (36.1699, -115.1398);
-    const PARIS: (f64, f64) = (48.8566, 2.3522);
+    pub(in crate::memories::trips) const PARIS: (f64, f64) = (48.8566, 2.3522);
     const ROTTERDAM: (f64, f64) = (51.9244, 4.4777);
     const UTRECHT: (f64, f64) = (52.0907, 5.1214);
     const HAARLEM: (f64, f64) = (52.381, 4.636);
     const BRUGES: (f64, f64) = (51.2093, 3.2247);
     const GRONINGEN: (f64, f64) = (53.2194, 6.5665);
     const ZERMATT: (f64, f64) = (46.0207, 7.7491);
-    const ROME: (f64, f64) = (41.9028, 12.4964);
+    pub(in crate::memories::trips) const ROME: (f64, f64) = (41.9028, 12.4964);
     const ZURICH: (f64, f64) = (47.3769, 8.5417);
     const BRUSSELS: (f64, f64) = (50.8503, 4.3517);
     const LUXEMBOURG: (f64, f64) = (49.6116, 6.1319);
@@ -497,20 +497,20 @@ mod tests {
         (-0.03, -0.05),
         (0.0, 0.08),
     ];
-    const NOW: &str = "2026-10-29T09:00:00";
+    pub(in crate::memories::trips) const NOW: &str = "2026-10-29T09:00:00";
     const HOUR: i64 = MICROS_PER_DAY / 24;
     const LOS_ANGELES_AREA: u32 = 1;
 
-    type HomeSeries<'a> = (&'a [(f64, f64)], &'a str, &'a str, i64);
+    pub(in crate::memories::trips) type HomeSeries<'a> = (&'a [(f64, f64)], &'a str, &'a str, i64);
 
-    const AMSTERDAM_HOME: [HomeSeries; 1] = [(
+    pub(in crate::memories::trips) const AMSTERDAM_HOME: [HomeSeries; 1] = [(
         &[AMSTERDAM],
         "2023-01-01T12:00:00",
         "2026-10-25T12:00:00",
         3,
     )];
 
-    struct Atlas;
+    pub(in crate::memories::trips) struct Atlas;
 
     const CITIES: [(&str, [u8; 2], (f64, f64)); 39] = [
         ("Amsterdam", *b"NL", AMSTERDAM),
@@ -643,7 +643,7 @@ mod tests {
         }
     }
 
-    fn stay(
+    pub(in crate::memories::trips) fn stay(
         first_id: i64,
         start: &str,
         count: i64,
@@ -662,7 +662,7 @@ mod tests {
             .collect()
     }
 
-    fn shared(files: Vec<MemoryFile>) -> Vec<MemoryFile> {
+    pub(in crate::memories::trips) fn shared(files: Vec<MemoryFile>) -> Vec<MemoryFile> {
         files
             .into_iter()
             .map(|file| MemoryFile {
@@ -695,7 +695,10 @@ mod tests {
             .collect()
     }
 
-    fn library(trips: Vec<Vec<MemoryFile>>, homes: &[HomeSeries]) -> Vec<MemoryFile> {
+    pub(in crate::memories::trips) fn library(
+        trips: Vec<Vec<MemoryFile>>,
+        homes: &[HomeSeries],
+    ) -> Vec<MemoryFile> {
         let away: Vec<MemoryFile> = trips.into_iter().flatten().collect();
         let mut files = away.clone();
         for (index, &(places, first, last, every_days)) in homes.iter().enumerate() {
@@ -744,7 +747,7 @@ mod tests {
             .collect()
     }
 
-    fn trip_name(label: &str) -> TripName {
+    pub(in crate::memories::trips) fn trip_name(label: &str) -> TripName {
         match label.split_once(" & ") {
             Some((first, second)) => TripName::Pair {
                 first: first.to_owned(),
@@ -1396,9 +1399,16 @@ mod tests {
         let files = library(vec![first, second], &AMSTERDAM_HOME);
 
         assert_eq!(
-            trips(files),
+            trips(files.clone()),
             named(&[(1, "Coast Town"), (2, "Beach Village")])
         );
+        let books = crate::memories::compute_trip_books(
+            &files,
+            &Default::default(),
+            period(NOW),
+            Some(&Atlas),
+        );
+        assert_eq!(books[1].name, Some(trip_name("Beach Village")));
     }
 
     #[test]

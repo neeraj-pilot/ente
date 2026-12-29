@@ -39,6 +39,9 @@ import "package:photos/ui/settings/streaming/video_streaming_settings_page.dart"
 import "package:photos/ui/settings/support/help_support_page.dart";
 import "package:photos/ui/settings/widget_settings_screen.dart";
 import "package:photos/ui/sharing/verify_identity_dialog.dart";
+import "package:photos/ui/viewer/photobook/open_photobook.dart";
+import "package:photos/ui/viewer/photobook/photobook_accent.dart";
+import "package:photos/ui/viewer/photobook/photobooks_screen.dart";
 import "package:photos/utils/dialog_util.dart";
 
 class SettingsPage extends StatelessWidget {
@@ -100,6 +103,10 @@ class _SettingsBody extends StatelessWidget {
             if (hasLoggedIn && !isLocalGalleryMode) ...[
               const StorageCardWidget(),
               const SizedBox(height: 16),
+              if (canOpenPhotobook) ...[
+                const _PhotobooksMenuItem(),
+                const SizedBox(height: 8),
+              ],
               _buildMenuItem(
                 title: context.strings.account,
                 icon: HugeIcons.strokeRoundedUser,
@@ -474,6 +481,74 @@ class _SettingsBody extends StatelessWidget {
       context,
       self: true,
       title: context.strings.verifyIDLabel,
+    );
+  }
+}
+
+class _PhotobooksMenuItem extends StatefulWidget {
+  const _PhotobooksMenuItem();
+
+  @override
+  State<_PhotobooksMenuItem> createState() => _PhotobooksMenuItemState();
+}
+
+class _PhotobooksMenuItemState extends State<_PhotobooksMenuItem> {
+  @override
+  Widget build(BuildContext context) {
+    return SettingsItem(
+      title: context.strings.photobooks,
+      subtitle: context.strings.photobooksMenuSubtitle,
+      subtitleMaxLines: 2,
+      icon: HugeIcons.strokeRoundedBookOpen01,
+      trailing: localSettings.hasOpenedPhotobook
+          ? null
+          : const _NewPillAndChevron(),
+      onTap: () async {
+        await routeToPage(context, const PhotobooksScreen());
+        if (mounted) setState(() {});
+      },
+    );
+  }
+}
+
+class _NewPillAndChevron extends StatelessWidget {
+  const _NewPillAndChevron();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.componentColors;
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: Spacing.sm,
+            vertical: 2,
+          ),
+          decoration: BoxDecoration(
+            color: Theme.of(context).brightness == Brightness.dark
+                ? colors.greenStroke
+                : colors.greenLight,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            context.strings.newFeaturePill,
+            style: TextStyles.mini.copyWith(
+              color: photobookAccentText(context),
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Icon(
+            Icons.chevron_right_outlined,
+            color: colors.textLight,
+            size: IconSizes.medium,
+          ),
+        ),
+      ],
     );
   }
 }

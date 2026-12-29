@@ -1,8 +1,15 @@
 pub mod album;
+#[cfg(feature = "editor")]
+pub mod editor;
 pub mod format;
 #[cfg(feature = "import")]
 pub mod import;
 pub mod layout;
+pub mod motion;
+#[cfg(feature = "print")]
+pub mod order;
+#[cfg(feature = "print")]
+pub mod print;
 pub mod variants;
 
 #[cfg(feature = "pdf")]

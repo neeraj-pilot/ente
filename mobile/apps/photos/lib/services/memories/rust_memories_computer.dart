@@ -6,6 +6,7 @@ import "package:logging/logging.dart";
 import "package:photos/core/configuration.dart";
 import "package:photos/db/ml/db.dart";
 import "package:photos/models/base_location.dart";
+import "package:photos/models/file/extensions/file_props.dart";
 import "package:photos/models/file/file.dart";
 import "package:photos/models/file/file_type.dart";
 import "package:photos/models/location/location.dart";
@@ -94,6 +95,22 @@ class RustMemoriesComputer implements MemoriesComputer {
       period: _period(DateTime.now()),
     );
     return memories.map(inputs.smartMemory).toList();
+  }
+
+  Future<List<rust.TripBook>> computeTripBooks() async {
+    final userID = Configuration.instance.getUserID()!;
+    final files = await getFilesAndMapForMemories(excludeScreenshots: true);
+    return rust.computeTripBooks(
+      files: [
+        for (final entry in files.entries)
+          _memoryFile(entry.key, entry.value, userID),
+      ],
+      cameras: {
+        for (final entry in files.entries) entry.key: ?entry.value.cameraLabel,
+      },
+      period: _period(DateTime.now()),
+      cities: await locationService.getLocationIndex(),
+    );
   }
 
   Future<List<SmartMemory>> computeAllTrips(

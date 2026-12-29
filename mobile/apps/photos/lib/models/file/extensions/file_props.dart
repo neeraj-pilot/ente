@@ -67,7 +67,7 @@ extension FilePropsExtn on EnteFile {
     if (make != null && make.isNotEmpty && model != null && model.isNotEmpty) {
       return '$make $model';
     }
-    return model ?? make;
+    return model == null || model.isEmpty ? make : model;
   }
 
   bool canReUpload(int userID) =>
