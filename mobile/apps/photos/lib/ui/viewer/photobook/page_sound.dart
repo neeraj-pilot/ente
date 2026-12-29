@@ -51,7 +51,7 @@ class PageSound {
       if (_android != null) {
         await _player.setAndroidAudioAttributes(
           const AndroidAudioAttributes(
-            usage: AndroidAudioUsage.assistanceSonification,
+            usage: AndroidAudioUsage.media,
             contentType: AndroidAudioContentType.sonification,
           ),
         );

@@ -547,7 +547,7 @@ void main() {
     final sound = PageSound.withPlayer(settings, player, android: ringer);
     addTearDown(sound.dispose);
     await sound.loaded;
-    expect(player.attributes?.usage, AndroidAudioUsage.assistanceSonification);
+    expect(player.attributes?.usage, AndroidAudioUsage.media);
     expect(
       player.attributes?.contentType,
       AndroidAudioContentType.sonification,
