@@ -180,6 +180,10 @@ impl PhotobookEditor {
     }
 }
 
+pub async fn photobook_buyer_country() -> Option<String> {
+    ente_photobook::order::buyer_country().await
+}
+
 #[flutter_rust_bridge::frb(sync)]
 pub fn photobook_currency(country: String) -> String {
     ente_photobook::format::currency(&country).to_owned()

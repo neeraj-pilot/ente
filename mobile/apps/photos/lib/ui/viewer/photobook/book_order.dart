@@ -61,6 +61,7 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
         WidgetsBinding.instance.platformDispatcher.locale.countryCode;
     country = deliveryCountries.contains(region) ? region : null;
     WidgetsBinding.instance.addObserver(this);
+    unawaited(_loadBuyerCountry());
   }
 
   final AlbumDeck deck;
@@ -74,9 +75,16 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
       (page: pair.first as int, slot: pair.last as int),
   ];
 
+  String? _buyerCountry;
+  Future<void> _loadBuyerCountry() async {
+    _buyerCountry = await deck.buyerCountry;
+    if (!_closed && _buyerCountry != null) notifyListeners();
+  }
+
   String? country;
   String get amount {
     final region =
+        _buyerCountry ??
         country ??
         WidgetsBinding.instance.platformDispatcher.locale.countryCode ??
         "";

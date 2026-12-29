@@ -7,7 +7,7 @@ pub mod import;
 pub mod layout;
 pub mod motion;
 #[cfg(feature = "print")]
-mod order;
+pub mod order;
 #[cfg(feature = "print")]
 pub mod print;
 pub mod variants;

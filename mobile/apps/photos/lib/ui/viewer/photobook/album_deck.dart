@@ -39,6 +39,7 @@ class AlbumDeck extends Deck {
   String? unavailableLabel;
   final Map<int, EnteFile> files;
   final _editor = PhotobookEditor.create();
+  late final buyerCountry = photobookBuyerCountry();
   final _user = Configuration.instance.getUserID()!;
   final _drafts = Configuration.instance.photobookDrafts;
   final _originals = <int, File>{};

@@ -54,6 +54,44 @@ struct Upload {
     sent: u64,
 }
 
+fn client() -> Result<Client, PrintError> {
+    ente_core::http::client_builder()
+        .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|_| PrintError::Network)
+}
+
+fn valid_country(country: &str) -> bool {
+    country.len() == 2 && country.bytes().all(|b| b.is_ascii_uppercase())
+}
+
+pub async fn buyer_country() -> Option<String> {
+    fetch_buyer_country(ORDERS).await
+}
+
+async fn fetch_buyer_country(origin: &str) -> Option<String> {
+    let response = client()
+        .ok()?
+        .get(format!("{origin}/cdn-cgi/trace"))
+        .header("Cache-Control", "no-store")
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response
+        .text()
+        .await
+        .ok()?
+        .lines()
+        .filter_map(|line| line.strip_prefix("loc="))
+        .find(|code| valid_country(code))
+        .map(str::to_owned)
+}
+
 async fn send(request: RequestBuilder, retry: bool) -> Result<Response, PrintError> {
     let request = request.header(ORIGIN, EDITOR);
     for attempt in 1..=3 {
@@ -103,15 +141,10 @@ impl Checkout {
         if crate::editor::spine_title(&self.title) != Some(self.title.as_str()) {
             return Err(PrintError::InvalidTitle);
         }
-        if country.len() != 2 || !country.bytes().all(|b| b.is_ascii_uppercase()) {
+        if !valid_country(country) {
             return Err(PrintError::Rejected);
         }
-        let client = ente_core::http::client_builder()
-            .redirect(Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|_| PrintError::Network)?;
+        let client = client()?;
         let response = client
             .post(format!("{}/checkout", self.origin))
             .header(ORIGIN, EDITOR)
@@ -294,6 +327,20 @@ mod tests {
     use mockito::{Matcher, Server};
 
     const ID: &str = "4b3d2755-7fec-4d25-83af-4fdc36667b23";
+
+    #[tokio::test]
+    async fn buyer_country_uses_only_a_two_letter_trace_location() {
+        let mut server = Server::new_async().await;
+        let _trace = server
+            .mock("GET", "/cdn-cgi/trace")
+            .with_body("colo=AMS\nloc=USA\nloc=de\nloc=FR\r\ntls=TLSv1.3\n")
+            .create_async()
+            .await;
+        assert_eq!(
+            fetch_buyer_country(&server.url()).await.as_deref(),
+            Some("FR")
+        );
+    }
 
     #[tokio::test]
     async fn changing_destination_clears_delivery_and_checkout_resumes_after_upload() {
