@@ -1,7 +1,7 @@
 import "package:ente_components/ente_components.dart";
 import "package:flutter/widgets.dart";
+import "package:photos/ui/viewer/photobook/photobook_catalog.dart";
 import "package:photos/ui/viewer/photobook/photobook_cover.dart";
-import "package:photos/ui/viewer/photobook/photobook_models.dart";
 
 const _coverPadding = EdgeInsets.only(right: Spacing.xs, bottom: Spacing.md);
 const _lineGap = 2.0;
@@ -50,7 +50,6 @@ class PhotobookTile extends StatelessWidget {
   }
 }
 
-/// As tall as a [PhotobookTile], so nothing moves when the real tiles arrive.
 class PhotobookTilePlaceholder extends StatelessWidget {
   const PhotobookTilePlaceholder({super.key});
 

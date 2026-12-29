@@ -21,22 +21,6 @@ pub struct MonthSummary<'a> {
 }
 
 impl Book {
-    fn chapters(&self) -> impl Iterator<Item = (u8, Range<usize>)> {
-        let end = self.end_months();
-        let mut start = 2;
-        std::iter::from_fn(move || {
-            if start == end {
-                return None;
-            }
-            let first = start;
-            start = (first + 2..end)
-                .step_by(2)
-                .find(|&i| self.pages[i].month.is_some())
-                .unwrap_or(end);
-            Some((self.pages[first].month?, first..start))
-        })
-    }
-
     pub(in crate::editor) fn restore_automatic(&mut self, initial: Option<&Book>) {
         let Some(original) = initial else {
             return;
@@ -93,7 +77,7 @@ impl Book {
                     start: pages.start,
                     total: library.totals[index],
                     unused: counts[index],
-                    can_shrink: self.shrink_target(library, number, pages.clone()).is_some(),
+                    can_shrink: self.automatic_spreads(pages.clone()).next().is_some(),
                     days: pages
                         .step_by(2)
                         .map(|i| {
@@ -107,6 +91,12 @@ impl Book {
             .collect()
     }
 
+    fn automatic_spreads(&self, pages: Range<usize>) -> impl Iterator<Item = usize> {
+        (pages.start + 2..pages.end)
+            .step_by(2)
+            .filter(|&i| self.pages[i].automatic == Some(true))
+    }
+
     fn shrink_target(&self, library: &Library, number: u8, pages: Range<usize>) -> Option<usize> {
         let mut counts = [0; 32];
         for i in pages.clone().step_by(2) {
@@ -114,23 +104,20 @@ impl Book {
                 counts[usize::from(f.day)] += 1;
             }
         }
-        (pages.start + 2..pages.end)
-            .step_by(2)
-            .filter(|&i| self.pages[i].automatic == Some(true))
-            .min_by_key(|&i| {
-                let mut remaining = counts;
-                let mut favorites = 0;
-                let mut lost_days = 0;
-                let mut photos = 0;
-                for f in self.spread_photos(i, library, number) {
-                    favorites += usize::from(f.favorite);
-                    photos += 1;
-                    let count = &mut remaining[usize::from(f.day)];
-                    *count -= 1;
-                    lost_days += usize::from(*count == 0);
-                }
-                (favorites, lost_days, photos, Reverse(i))
-            })
+        self.automatic_spreads(pages).min_by_key(|&i| {
+            let mut remaining = counts;
+            let mut favorites = 0;
+            let mut lost_days = 0;
+            let mut photos = 0;
+            for f in self.spread_photos(i, library, number) {
+                favorites += usize::from(f.favorite);
+                photos += 1;
+                let count = &mut remaining[usize::from(f.day)];
+                *count -= 1;
+                lost_days += usize::from(*count == 0);
+            }
+            (favorites, lost_days, photos, Reverse(i))
+        })
     }
 
     pub(in crate::editor) fn resize_month(

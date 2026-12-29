@@ -69,7 +69,7 @@ class CaptionBar extends StatefulWidget {
 
 class _CaptionBarState extends State<CaptionBar> {
   bool rejectedEmoji = false;
-  late final titleFormatter = TitleFormatter((rejected) {
+  late final titleFormatter = _TitleFormatter((rejected) {
     if (rejectedEmoji != rejected) setState(() => rejectedEmoji = rejected);
   });
 
@@ -194,8 +194,8 @@ class _CaptionBarState extends State<CaptionBar> {
   }
 }
 
-class TitleFormatter extends TextInputFormatter {
-  TitleFormatter(this.onEmoji);
+class _TitleFormatter extends TextInputFormatter {
+  _TitleFormatter(this.onEmoji);
 
   final ValueChanged<bool> onEmoji;
   static final _emoji = RegExp(
@@ -213,7 +213,6 @@ class TitleFormatter extends TextInputFormatter {
     var length = 0;
     var skipped = 0;
     var rejected = false;
-    // The spine counts Unicode scalars, but edits must keep graphemes intact.
     for (final character in newValue.text.characters) {
       if (_emoji.hasMatch(character)) {
         rejected = true;
@@ -311,7 +310,7 @@ class CaptionPreview extends StatelessWidget {
             ),
           RepaintBoundary(
             child: CustomPaint(
-              painter: CaptionInk(
+              painter: _CaptionInk(
                 doc,
                 page,
                 frames,
@@ -339,8 +338,8 @@ class CaptionPreview extends StatelessWidget {
   );
 }
 
-class CaptionInk extends CustomPainter {
-  CaptionInk(
+class _CaptionInk extends CustomPainter {
+  _CaptionInk(
     this.doc,
     this.page,
     this.frames,
@@ -361,7 +360,6 @@ class CaptionInk extends CustomPainter {
     for (final key in doc.captionFields(page)) {
       final frame = captionBounds(doc, key, frames);
       if (frame.isEmpty) continue;
-      // The cached photo tile can still contain the previous caption.
       if (frames.isNotEmpty) {
         final margin = captionMargin(key, frames);
         canvas.drawRect(
@@ -381,7 +379,7 @@ class CaptionInk extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(CaptionInk old) =>
+  bool shouldRepaint(_CaptionInk old) =>
       old.doc != doc ||
       old.page != page ||
       old.field != field ||

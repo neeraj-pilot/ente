@@ -153,6 +153,10 @@ class SpreadRow extends StatelessWidget {
     final removable = doc.canRemove(page);
     final label = doc.spreadLabel(spread, s);
     final source = preview ?? spread;
+    final size = math.min(
+      doc.classic ? 50.0 : 68.0,
+      MediaQuery.sizeOf(context).width * .155,
+    );
     return Material(
       color: colors.fillLight,
       shape: RoundedRectangleBorder(
@@ -172,28 +176,14 @@ class SpreadRow extends StatelessWidget {
                 child: Row(
                   children: [
                     const SizedBox(width: Spacing.sm),
-                    for (final i in [source * 2 - 1, source * 2])
-                      if (i >= 0 && i < doc.faces.length)
-                        SizedBox.square(
-                          dimension: math.min(
-                            doc.classic ? 50 : 68,
-                            MediaQuery.sizeOf(context).width * .155,
-                          ),
-                          child: DecoratedBox(
-                            decoration: const BoxDecoration(
-                              color: Colors.white,
-                              boxShadow: Shadows.soft,
-                            ),
-                            child: doc.faces[i] == null
-                                ? null
-                                : GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap: () =>
-                                        Navigator.pop(context, doc.faces[i]),
-                                    child: PageImage(deck, doc.faces[i]!),
-                                  ),
-                          ),
-                        ),
+                    for (final face in doc.facesAt(source))
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: face == null
+                            ? null
+                            : () => Navigator.pop(context, face),
+                        child: pageThumbnail(deck, face, size),
+                      ),
                     const SizedBox(width: Spacing.sm),
                     Expanded(
                       child: Column(

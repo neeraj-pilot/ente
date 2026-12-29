@@ -1,17 +1,17 @@
 import "package:ente_components/ente_components.dart";
 import "package:flutter/widgets.dart";
+import "package:photos/models/file/file.dart";
+import "package:photos/ui/viewer/photobook/page_image.dart";
 
 const photobookCoverRadius = BorderRadius.horizontal(
   left: Radius.circular(2),
   right: Radius.circular(Radii.xs),
 );
 
-/// A closed book seen from the front. The page block sticks out 3 px past the
-/// right edge of the box.
 class PhotobookCover extends StatelessWidget {
   const PhotobookCover({super.key, required this.cover});
 
-  final WidgetBuilder cover;
+  final EnteFile cover;
 
   @override
   Widget build(BuildContext context) {
@@ -42,7 +42,7 @@ class PhotobookCover extends StatelessWidget {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                cover(context),
+                photoThumbnail(cover),
                 const Align(
                   alignment: Alignment.centerLeft,
                   child: FractionallySizedBox(

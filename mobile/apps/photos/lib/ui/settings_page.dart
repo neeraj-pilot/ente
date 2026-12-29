@@ -540,8 +540,6 @@ class _NewPillAndChevron extends StatelessWidget {
             ),
           ),
         ),
-        // SettingsItem centers its own chevron in a 36 px slot, which leaves
-        // 6 px on each side.
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 6),
           child: Icon(

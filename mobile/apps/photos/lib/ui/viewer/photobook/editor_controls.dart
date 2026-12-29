@@ -2,36 +2,31 @@ import "package:ente_components/ente_components.dart";
 import "package:ente_components/hugeicons.dart";
 import "package:ente_strings/ente_strings.dart";
 import "package:material_ui/material_ui.dart";
-import "package:photos/settings/local_settings.dart";
+import "package:photos/service_locator.dart" show localSettings;
 import "package:photos/ui/viewer/photobook/album_deck.dart";
 
-class PageSoundSwitch extends StatelessWidget {
-  const PageSoundSwitch(this.settings, {super.key});
-
-  final LocalSettings settings;
-
-  @override
-  Widget build(BuildContext context) => MergeSemantics(
-    child: StatefulBuilder(
-      builder: (context, setState) {
-        Future<void> toggle() async {
-          await settings.setPhotobookPageSound(!settings.photobookPageSound);
-          if (context.mounted) setState(() {});
-        }
-
-        return MenuComponent(
-          title: context.strings.photobookPageSound,
-          onTap: toggle,
-          trailing: ToggleSwitchComponent.async(
-            value: () => settings.photobookPageSound,
-            onChanged: toggle,
-            showStateIcon: false,
-          ),
+Widget pageSoundSwitch() => MergeSemantics(
+  child: StatefulBuilder(
+    builder: (context, setState) {
+      Future<void> toggle() async {
+        await localSettings.setPhotobookPageSound(
+          !localSettings.photobookPageSound,
         );
-      },
-    ),
-  );
-}
+        if (context.mounted) setState(() {});
+      }
+
+      return MenuComponent(
+        title: context.strings.photobookPageSound,
+        onTap: toggle,
+        trailing: ToggleSwitchComponent.async(
+          value: () => localSettings.photobookPageSound,
+          onChanged: toggle,
+          showStateIcon: false,
+        ),
+      );
+    },
+  ),
+);
 
 class EditorHeader extends StatelessWidget {
   const EditorHeader({
@@ -318,14 +313,12 @@ class EditorBar extends StatelessWidget {
     required this.child,
     this.bottom = false,
     this.dark = false,
-    this.inset = true,
     super.key,
   });
 
   final Widget child;
   final bool bottom;
   final bool dark;
-  final bool inset;
 
   @override
   Widget build(BuildContext context) {
@@ -333,9 +326,6 @@ class EditorBar extends StatelessWidget {
         ? const BorderRadius.vertical(top: Radius.circular(Radii.sheet))
         : Radii.buttonBorder;
     return Container(
-      margin: bottom || !inset
-          ? null
-          : const EdgeInsets.symmetric(horizontal: Spacing.lg),
       decoration: BoxDecoration(
         borderRadius: radius,
         boxShadow: bottom

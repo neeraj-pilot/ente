@@ -3468,9 +3468,6 @@
   "photobookUpdateError": "Couldn’t update this book. Try again.",
   "photobookAlbumsNote": "Every album can become a book.",
   "photobookFindingTrips": "Looking through your photos",
-  "photobookGiftIdea": "Gift idea",
-  "photobookGifts": "Gifts",
-  "photobookGiftsNote": "Books for the birthdays coming up next.",
   "photobookMonthRange": "{start}–{end}",
   "@photobookMonthRange": {
     "placeholders": {
@@ -3485,7 +3482,6 @@
   "photobookPreviewAddPhotos": "Add photos to preview your photobook",
   "photobookPreviewCaption": "Your favorite moments, in a book",
   "photobooks": "Photobooks",
-  "photobookSetBirthdayNote": "Set a birthday on a person to see them here.",
   "photobooksMenuSubtitle": "Print your trips, years and albums",
   "photobooksSubtitle": "Your trips, years and albums, ready to print.",
   "photobookTrips": "Trips",

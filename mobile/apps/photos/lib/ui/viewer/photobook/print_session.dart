@@ -92,7 +92,7 @@ class PrintSession {
       job = await _job;
       await job.cancel();
     } on PrintError {
-      // Opening the job may itself have failed.
+      return;
     } on FileSystemException {
       return;
     } finally {

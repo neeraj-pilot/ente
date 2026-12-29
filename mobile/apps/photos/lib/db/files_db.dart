@@ -1842,7 +1842,6 @@ class FilesDB with SqlDbBase {
           return "(${entry.key}, ${album.coverID}, ${album.ascending ? 1 : -1})";
         })
         .join(",");
-    // Rank all uploads before filtering. A video cover falls back to the earliest photo.
     final rows = await db.getAll('''
       WITH albums($columnCollectionID, cover_id, direction) AS (VALUES $values),
       ranked AS (

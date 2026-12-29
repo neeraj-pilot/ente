@@ -68,7 +68,7 @@ class BookView extends StatelessWidget {
     required this.photos,
     required this.edit,
     required this.more,
-    this.editing = false,
+    required this.editing,
     super.key,
   });
 
@@ -109,7 +109,6 @@ class BookView extends StatelessWidget {
   Widget _tools(BuildContext context, bool rail) {
     final s = context.strings;
     return EditorBar(
-      inset: false,
       child: Flex(
         direction: rail ? Axis.vertical : Axis.horizontal,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -305,7 +304,7 @@ class BookView extends StatelessWidget {
           canPop: !printing && !reading,
           onPopInvokedWithResult: (popped, _) {
             if (popped || editing) return;
-            if (reading && turn.magnification.scale > 1) {
+            if (reading && turn.isZoomed) {
               turn.settleZoom();
             } else if (reading) {
               unawaited(turn.setPreview(false));

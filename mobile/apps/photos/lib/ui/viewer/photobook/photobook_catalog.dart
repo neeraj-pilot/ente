@@ -3,7 +3,6 @@ import "package:ente_strings/ente_strings.dart";
 import "package:flutter/widgets.dart";
 import "package:intl/intl.dart";
 import "package:photos/core/configuration.dart";
-import "package:photos/core/constants.dart";
 import "package:photos/db/files_db.dart";
 import "package:photos/models/file/file.dart";
 import "package:photos/models/file/local_date_time.dart";
@@ -11,30 +10,25 @@ import "package:photos/service_locator.dart";
 import "package:photos/services/collections_service.dart";
 import "package:photos/services/memories/memory_sources.dart";
 import "package:photos/src/rust/api/memories_api.dart" as rust;
-import "package:photos/ui/viewer/file/thumbnail_widget.dart";
 import "package:photos/ui/viewer/photobook/album_deck.dart";
 import "package:photos/ui/viewer/photobook/editor.dart";
 import "package:photos/ui/viewer/photobook/open_photobook.dart";
-import "package:photos/ui/viewer/photobook/photobook_models.dart";
 
-class CatalogPhotobook extends Photobook {
-  CatalogPhotobook({
-    required super.title,
-    required super.subtitle,
-    required EnteFile cover,
+class Photobook {
+  const Photobook({
+    required this.title,
+    required this.subtitle,
+    required this.cover,
     required this.open,
-  }) : super(
-         cover: (_) => ThumbnailWidget(
-           cover,
-           rawThumbnail: true,
-           thumbnailSize: thumbnailLargeSize,
-           useRequestedThumbnailSizeForLocalCache: true,
-           useCachedThumbnailAsPlaceholder: true,
-         ),
-       );
+  });
 
+  final String title;
+  final String subtitle;
+  final EnteFile cover;
   final Future<void> Function(BuildContext) open;
 }
+
+typedef PhotobookTripYear = ({String label, List<Photobook> trips});
 
 Future<List<Photobook>> loadAlbumBooks(StringsLocalizations strings) async {
   final albums = await CollectionsService.instance
@@ -49,7 +43,7 @@ Future<List<Photobook>> loadAlbumBooks(StringsLocalizations strings) async {
   return [
     for (final album in albums)
       if (photos[album.id] case (:final count, :final cover))
-        CatalogPhotobook(
+        Photobook(
           title: album.displayName,
           subtitle: strings.photosCount(count: count),
           cover: cover,
@@ -77,7 +71,7 @@ Future<List<Photobook>> loadYearBooks(StringsLocalizations strings) async {
   );
   return [
     for (final MapEntry(key: year, value: summary) in photos.entries)
-      CatalogPhotobook(
+      Photobook(
         title: year.toString(),
         subtitle: strings.photosCount(count: summary.count),
         cover: summary.cover,
@@ -110,14 +104,6 @@ Future<List<Photobook>> loadYearBooks(StringsLocalizations strings) async {
   ];
 }
 
-extension TripPhotos on rust.TripBook {
-  List<int> get photoIDs => [
-    ...yours.inner,
-    ...withYou.inner,
-    ...mightBelong.inner,
-  ];
-}
-
 Future<List<PhotobookTripYear>> loadTripBooks(
   StringsLocalizations strings,
 ) async {
@@ -126,21 +112,13 @@ Future<List<PhotobookTripYear>> loadTripBooks(
     uploadedFileIDs: [for (final trip in trips) trip.coverId],
     excludeScreenshots: true,
   );
-  return tripYears(trips, covers, strings);
-}
-
-List<PhotobookTripYear> tripYears(
-  List<rust.TripBook> trips,
-  Map<int, EnteFile> covers,
-  StringsLocalizations strings,
-) {
   final byYear = groupBy(
     trips.where((trip) => covers.containsKey(trip.coverId)),
     (trip) => trip.year,
   );
   return [
     for (final year in byYear.keys.sorted((a, b) => b.compareTo(a)))
-      PhotobookTripYear(
+      (
         label: year.toString(),
         trips: [
           for (final trip in byYear[year]!)
@@ -163,12 +141,16 @@ Photobook _tripBook(
     ),
     _ => strings.layoutTrip,
   };
-  return CatalogPhotobook(
+  return Photobook(
     title: title,
     subtitle: _tripDates(trip, strings),
     cover: cover,
     open: (context) async {
-      final ids = trip.photoIDs;
+      final ids = [
+        ...trip.yours.inner,
+        ...trip.withYou.inner,
+        ...trip.mightBelong.inner,
+      ];
       final files = await getFilesAndMapForMemories(
         uploadedFileIDs: ids,
         excludeScreenshots: true,

@@ -163,9 +163,8 @@ pub enum TripName {
     Pair { first: String, second: String },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TripBook {
-    pub location: Coordinate,
     pub name: Option<TripName>,
     pub year: i32,
     pub key: String,

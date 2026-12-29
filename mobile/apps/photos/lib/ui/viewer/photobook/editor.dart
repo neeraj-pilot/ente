@@ -4,11 +4,8 @@ import "package:ente_components/ente_components.dart";
 import "package:ente_strings/ente_strings.dart";
 import "package:flutter/services.dart";
 import "package:material_ui/material_ui.dart";
-import "package:photos/core/constants.dart";
 import "package:photos/models/file/file.dart";
 import "package:photos/models/file/file_type.dart";
-import "package:photos/service_locator.dart" show localSettings;
-import "package:photos/ui/viewer/file/thumbnail_widget.dart";
 import "package:photos/ui/viewer/photobook/album_deck.dart";
 import "package:photos/ui/viewer/photobook/book_order.dart";
 import "package:photos/ui/viewer/photobook/book_view.dart";
@@ -57,7 +54,7 @@ class _Editor extends StatefulWidget {
 
 class _EditorState extends State<_Editor> with TickerProviderStateMixin {
   late final deck = AlbumDeck(widget.source, widget.photos);
-  final sound = PageSound(localSettings);
+  final sound = PageSound();
   late final turn = TurnController(
     deck,
     this,
@@ -73,7 +70,7 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
   late final backdrop = progress.drive(
     CurveTween(curve: const Interval(0, .5)),
   );
-  bool ready = false, busy = false, editing = false;
+  bool busy = false, editing = false;
   int page = 0;
   int? initialSlot;
   bool editingTitle = false;
@@ -155,7 +152,7 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
       "Cover" => s.photobookCoverError,
       "Limit" => s.photobookLimitError,
       "History" => s.photobookHistoryError,
-      _ => ready ? s.photobookUpdateError : s.photobookOpenError,
+      _ => order != null ? s.photobookUpdateError : s.photobookOpenError,
     };
   }
 
@@ -167,8 +164,7 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
       if (!mounted) return false;
       order?.dispose();
       deck.accept(next);
-      order = BookOrder(deck, localSettings);
-      ready = true;
+      order = BookOrder(deck);
       _select(next.focus);
       return true;
     } catch (error) {
@@ -204,15 +200,6 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
           onPage: (i) => Navigator.pop<VoidCallback>(ctx, () => _select(i)),
           onEdit: (change) =>
               Navigator.pop<VoidCallback>(ctx, () => _edit(change)),
-          thumbnail: (id) => widget.photos[id] == null
-              ? const Icon(Icons.broken_image_outlined)
-              : ThumbnailWidget(
-                  widget.photos[id]!,
-                  rawThumbnail: true,
-                  thumbnailSize: thumbnailLargeSize,
-                  useRequestedThumbnailSizeForLocalCache: true,
-                  useCachedThumbnailAsPlaceholder: true,
-                ),
         ),
       ),
     );
@@ -230,13 +217,7 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
   }
 
   Future<void> _print({bool export = false}) async {
-    final job = order!;
-    if (export) {
-      unawaited(job.exportPdf());
-    } else {
-      job.show();
-    }
-    final target = await showPrintBook(context, job);
+    final target = await showPrintBook(context, order!, export: export);
     if (mounted && target != null) {
       deck.preview(doc.spread(target.page), () {
         if (mounted) _openPage(target.page, slot: target.slot);
@@ -280,32 +261,32 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
   Future<void> _menu() async {
     if (busy) return;
     final s = context.strings;
-    final captions = editing ? const <String, String>{} : deck.captions;
     final actions = <String, VoidCallback>{
-      if (!editing) s.title: _title,
-      if (captions.isNotEmpty)
-        s.photobookPhotoCaptions: () => _confirm(
-          s.photobookFillCaptions,
-          s.photobookPhotoCaptions,
-          {"op": "photoCaptions", "captions": captions},
-        ),
-      if (!editing) s.photobookExportPdf: () => _print(export: true),
-      if (!editing)
+      if (editing) ...{
+        if (doc.canInsert(page))
+          s.photobookAddSpread: () => _edit({"op": "insertSpread"}),
+        if (doc.canRemove(page))
+          s.photobookRemoveSpread: () => _edit({"op": "removeSpread"}),
+      } else ...{
+        s.title: _title,
+        if (deck.captions case final captions when captions.isNotEmpty)
+          s.photobookPhotoCaptions: () => _confirm(
+            s.photobookFillCaptions,
+            s.photobookPhotoCaptions,
+            {"op": "photoCaptions", "captions": captions},
+          ),
+        s.photobookExportPdf: () => _print(export: true),
         s.photobookRebuild: () => _confirm(
           s.photobookRebuildPrompt,
           s.photobookRebuild,
           {"op": "regroup"},
         ),
-      if (!editing)
         s.photobookStartOver: () => _confirm(
           s.photobookStartOverPrompt,
           s.photobookStartOver,
           {"op": "startOver"},
         ),
-      if (editing && doc.canInsert(page))
-        s.photobookAddSpread: () => _edit({"op": "insertSpread"}),
-      if (editing && doc.canRemove(page))
-        s.photobookRemoveSpread: () => _edit({"op": "removeSpread"}),
+      },
     };
     final action = await showEditorSheet<VoidCallback>(
       context: context,
@@ -313,7 +294,7 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
         title: editing ? doc.label(page, s) : s.photobookBook,
         content: MenuGroupComponent(
           items: [
-            if (!editing) PageSoundSwitch(localSettings),
+            if (!editing) pageSoundSwitch(),
             for (final entry in actions.entries)
               MenuComponent(
                 title: entry.key,
@@ -339,7 +320,7 @@ class _EditorState extends State<_Editor> with TickerProviderStateMixin {
         backgroundColor: context.componentColors.backgroundBase,
         body: SafeArea(
           bottom: false,
-          child: ready
+          child: order != null
               ? Stack(
                   fit: StackFit.expand,
                   children: [

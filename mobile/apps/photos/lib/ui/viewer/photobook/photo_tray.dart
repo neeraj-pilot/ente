@@ -6,6 +6,7 @@ import "package:material_ui/material_ui.dart";
 import "package:photos/models/file/file.dart";
 import "package:photos/src/rust/api/memories_api.dart" show TripBook;
 import "package:photos/ui/viewer/photobook/deck.dart";
+import "package:photos/ui/viewer/photobook/page_image.dart";
 import "package:photos/ui/viewer/photobook/tray_photos.dart";
 
 class PhotoTray extends StatefulWidget {
@@ -15,7 +16,6 @@ class PhotoTray extends StatefulWidget {
     required this.files,
     required this.page,
     required this.replace,
-    required this.thumbnail,
     required this.onPage,
     required this.onEdit,
     super.key,
@@ -25,7 +25,6 @@ class PhotoTray extends StatefulWidget {
   final TripBook? trip;
   final Map<int, EnteFile> files;
   final int? page, replace;
-  final Widget Function(int) thumbnail;
   final ValueChanged<int> onPage;
   final ValueChanged<Json> onEdit;
 
@@ -156,7 +155,7 @@ class _PhotoTrayState extends State<PhotoTray> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              widget.thumbnail(id),
+              photoThumbnail(widget.files[id]),
               if (!placed && widget.replace == null)
                 Positioned(
                   top: 5,

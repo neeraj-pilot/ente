@@ -46,7 +46,7 @@ class _BookScrubberState extends State<BookScrubber> {
     final colors = context.componentColors;
     final s = context.strings;
     final value = _drag ?? current.toDouble();
-    final segments = doc.classic ? monthSegments(doc) : null;
+    final segments = doc.classic ? _monthSegments(doc) : null;
     final active = doc.monthAt(doc.pageAt(value.round()));
     String label(double position) {
       final spread = position.round();
@@ -254,23 +254,20 @@ class _SpreadCard extends StatelessWidget {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              for (final i in [2 * spread - 1, 2 * spread])
-                if (i >= 0 && i < doc.faces.length)
-                  SizedBox.square(
-                    dimension: (width - 2 * Spacing.sm) / 2,
-                    child: ColoredBox(
-                      color: pagePaper,
-                      child: DecoratedBox(
-                        position: DecorationPosition.foreground,
-                        decoration: BoxDecoration(
-                          border: Border.all(color: Colors.black38, width: 0),
-                        ),
-                        child: doc.faces[i] == null
-                            ? null
-                            : PageImage(deck, doc.faces[i]!),
+              for (final page in doc.facesAt(spread))
+                SizedBox.square(
+                  dimension: (width - 2 * Spacing.sm) / 2,
+                  child: ColoredBox(
+                    color: pagePaper,
+                    child: DecoratedBox(
+                      position: DecorationPosition.foreground,
+                      decoration: BoxDecoration(
+                        border: Border.all(color: Colors.black38, width: 0),
                       ),
+                      child: page == null ? null : PageImage(deck, page),
                     ),
                   ),
+                ),
             ],
           ),
           const SizedBox(height: Spacing.xs),
@@ -295,10 +292,10 @@ class _SpreadCard extends StatelessWidget {
   }
 }
 
-typedef MonthSegment = ({double start, double length, BookMonth? month});
+typedef _MonthSegment = ({double start, double length, BookMonth? month});
 
-List<MonthSegment> monthSegments(Document doc) {
-  final segments = <MonthSegment>[];
+List<_MonthSegment> _monthSegments(Document doc) {
+  final segments = <_MonthSegment>[];
   var start = 0.0;
   void add(double end, [BookMonth? month]) {
     if (end <= start) return;
@@ -310,7 +307,6 @@ List<MonthSegment> monthSegments(Document doc) {
     start = end;
   }
 
-  // Each end spread gets half a tick because the thumb stops at its center.
   add(1.5);
   for (final month in doc.months) {
     add(start + month.count / 2, month);
@@ -322,7 +318,7 @@ List<MonthSegment> monthSegments(Document doc) {
 
 class _MonthTrack extends RoundedRectSliderTrackShape {
   const _MonthTrack(this.segments);
-  final List<MonthSegment> segments;
+  final List<_MonthSegment> segments;
 
   @override
   void paint(

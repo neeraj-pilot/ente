@@ -114,50 +114,45 @@ class _MonthPagesState extends State<MonthPages> {
     );
   }
 
-  Widget _thumbnail(int page, double size) => SizedBox.square(
-    dimension: size,
-    child: DecoratedBox(
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        boxShadow: Shadows.soft,
-      ),
-      child: PageImage(widget.deck, page),
-    ),
-  );
+  Widget _card({required VoidCallback onTap, required Widget child}) =>
+      Material(
+        color: context.componentColors.fillLight,
+        borderRadius: Radii.buttonBorder,
+        child: InkWell(
+          borderRadius: Radii.buttonBorder,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(Spacing.md),
+            child: child,
+          ),
+        ),
+      );
 
   Widget _fixed(int first, String label) {
     final s = context.strings;
     final colors = context.componentColors;
-    return Material(
-      color: colors.fillLight,
-      borderRadius: Radii.buttonBorder,
-      child: InkWell(
-        borderRadius: Radii.buttonBorder,
-        onTap: () => Navigator.pop(context, first),
-        child: Padding(
-          padding: const EdgeInsets.all(Spacing.md),
-          child: Row(
-            children: [
-              for (final page in [first, first + 1]) ...[
-                Semantics(
-                  label: doc.label(page, s),
-                  button: true,
-                  child: InkWell(
-                    onTap: () => Navigator.pop(context, page),
-                    child: _thumbnail(page, 44),
-                  ),
-                ),
-                const SizedBox(width: Spacing.sm),
-              ],
-              Expanded(
-                child: Text(
-                  label,
-                  style: TextStyles.bodyBold.copyWith(color: colors.textBase),
-                ),
+    return _card(
+      onTap: () => Navigator.pop(context, first),
+      child: Row(
+        children: [
+          for (final page in [first, first + 1]) ...[
+            Semantics(
+              label: doc.label(page, s),
+              button: true,
+              child: InkWell(
+                onTap: () => Navigator.pop(context, page),
+                child: pageThumbnail(widget.deck, page, 44),
               ),
-            ],
+            ),
+            const SizedBox(width: Spacing.sm),
+          ],
+          Expanded(
+            child: Text(
+              label,
+              style: TextStyles.bodyBold.copyWith(color: colors.textBase),
+            ),
           ),
-        ),
+        ],
       ),
     );
   }
@@ -188,45 +183,37 @@ class _MonthPagesState extends State<MonthPages> {
     }
 
     if (!expanded) {
-      return Material(
-        color: colors.fillLight,
-        borderRadius: Radii.buttonBorder,
-        child: InkWell(
-          onTap: toggle,
-          borderRadius: Radii.buttonBorder,
-          child: Padding(
-            padding: const EdgeInsets.all(Spacing.md),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      return _card(
+        onTap: toggle,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                Row(
-                  children: [
-                    Expanded(child: name),
-                    count,
-                    const SizedBox(width: Spacing.sm),
-                    HugeIcon(
-                      icon: HugeIcons.strokeRoundedArrowDown01,
-                      size: 18,
-                      color: colors.textLight,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: Spacing.sm),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    children: [
-                      for (var i = month.start; i < month.end; i += 2) ...[
-                        if (i != month.start) const SizedBox(width: Spacing.sm),
-                        _thumbnail(i, 25),
-                        _thumbnail(i + 1, 25),
-                      ],
-                    ],
-                  ),
+                Expanded(child: name),
+                count,
+                const SizedBox(width: Spacing.sm),
+                HugeIcon(
+                  icon: HugeIcons.strokeRoundedArrowDown01,
+                  size: 18,
+                  color: colors.textLight,
                 ),
               ],
             ),
-          ),
+            const SizedBox(height: Spacing.sm),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                children: [
+                  for (var i = month.start; i < month.end; i += 2) ...[
+                    if (i != month.start) const SizedBox(width: Spacing.sm),
+                    pageThumbnail(widget.deck, i, 25),
+                    pageThumbnail(widget.deck, i + 1, 25),
+                  ],
+                ],
+              ),
+            ),
+          ],
         ),
       );
     }

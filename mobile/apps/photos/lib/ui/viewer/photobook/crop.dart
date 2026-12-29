@@ -15,7 +15,7 @@ class InlineCrop extends StatefulWidget {
     required this.frame,
     required this.edge,
     required this.onDone,
-    this.landscape = false,
+    required this.landscape,
     super.key,
   });
   final Future<ui.Image?> Function() loadImage;

@@ -5,7 +5,10 @@ use crate::{
     layout::{self, Photo},
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+};
 
 mod resize;
 pub use resize::{MonthChange, MonthSummary};
@@ -337,13 +340,6 @@ impl Editor {
             book.pages.push(Page::default());
             Some(book)
         };
-        let draft = match draft {
-            Some(draft) => draft,
-            None => Draft {
-                book: initial.clone().ok_or(Error::Photo)?,
-                focus: 0,
-            },
-        };
         self.load(
             Source {
                 photos: all,
@@ -364,6 +360,22 @@ impl Book {
                 Slot::new(self.photos.len() - 1)
             })
             .collect()
+    }
+
+    fn chapters(&self) -> impl Iterator<Item = (u8, Range<usize>)> {
+        let end = self.end_months();
+        let mut start = 2;
+        std::iter::from_fn(move || {
+            if start == end {
+                return None;
+            }
+            let first = start;
+            start = (first + 2..end)
+                .step_by(2)
+                .find(|&i| self.pages[i].month.is_some())
+                .unwrap_or(end);
+            Some((self.pages[first].month?, first..start))
+        })
     }
 
     fn end_months(&self) -> usize {
@@ -478,23 +490,18 @@ impl Book {
     }
 
     pub(super) fn regroup_months(&mut self) {
-        let end = self.end_months();
-        let mut start = 2;
-        while start < end {
-            let body = start + 1;
-            let next = (body..end)
-                .find(|&i| self.pages[i].month.is_some())
-                .unwrap_or(end);
-            let mut slots: Vec<_> = self.pages[body..next]
+        let chapters: Vec<_> = self.chapters().collect();
+        for (_, pages) in chapters {
+            let body = pages.start + 1..pages.end;
+            let mut slots: Vec<_> = self.pages[body.clone()]
                 .iter()
                 .filter(|p| !p.spread || p.source)
                 .flat_map(|page| &page.slots)
                 .map(|slot| Slot::new(slot.photo))
                 .collect();
             slots.sort_by_key(|s| self.photos[s.photo].taken);
-            self.pages
-                .splice(body..next, group(&self.photos, slots, next - body));
-            start = next;
+            let grouped = group(&self.photos, slots, body.len());
+            self.pages.splice(body, grouped);
         }
     }
 }

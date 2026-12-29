@@ -183,11 +183,11 @@ class Document {
     return (layout['frames'] as List).cast<Json>().map(frameRect).toList();
   }
 
-  Iterable<int> visible(int spread) sync* {
-    for (final i in [spread * 2 - 1, spread * 2]) {
-      if (i >= 0 && i < faces.length && faces[i] != null) yield faces[i]!;
-    }
-  }
+  Iterable<int?> facesAt(int spread) =>
+      spread == 0 ? faces.take(1) : faces.skip(spread * 2 - 1).take(2);
+
+  Iterable<int> visible(int spread) =>
+      spread < 0 ? const [] : facesAt(spread).whereType<int>();
 
   Iterable<int> near(int center) sync* {
     for (int delta = 0; delta <= last; delta++) {
@@ -200,7 +200,7 @@ class Document {
 }
 
 class Texture {
-  Texture(this.image, {this.fullBleed = false});
+  Texture(this.image, {required this.fullBleed});
   final bool fullBleed;
   final ui.Image image;
   ui.ImageShader? _shader;

@@ -297,7 +297,6 @@ pub enum _TripName {
 
 #[frb(mirror(TripBook))]
 pub struct _TripBook {
-    pub location: Coordinate,
     pub name: Option<TripName>,
     pub year: i32,
     pub key: String,

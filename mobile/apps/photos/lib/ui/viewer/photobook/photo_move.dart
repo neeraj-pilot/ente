@@ -8,20 +8,19 @@ import "package:material_ui/material_ui.dart";
 import "package:photos/ui/viewer/photobook/deck.dart";
 
 class PhotoMove extends StatefulWidget {
-  const PhotoMove({
-    required this.doc,
+  PhotoMove({
+    required this.deck,
     required this.page,
-    required this.image,
     required this.child,
     required this.enabled,
     required this.onMoving,
     required this.onTurn,
     required this.edit,
     super.key,
-  });
+  }) : doc = deck.doc;
+  final Deck deck;
   final Document doc;
   final int page;
-  final ui.Image? Function() image;
   final Widget child;
   final bool enabled;
   final ValueChanged<bool> onMoving;
@@ -75,7 +74,7 @@ class _PhotoMoveState extends State<PhotoMove> {
     slot = frames.indexWhere((frame) => frame.contains(event.globalPosition));
     if (slot < 0) return;
     source = widget.page;
-    image = widget.image()?.clone();
+    image = widget.deck.tile(widget.page).value?.clone();
     final frame = frames[slot];
     grab = event.globalPosition - frame.topLeft;
     lifted = frame.size;

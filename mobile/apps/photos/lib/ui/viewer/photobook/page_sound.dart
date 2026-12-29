@@ -4,44 +4,29 @@ import "dart:io";
 import "package:audio_session/audio_session.dart";
 import "package:just_audio/just_audio.dart";
 import "package:logging/logging.dart";
-import "package:photos/settings/local_settings.dart";
+import "package:photos/service_locator.dart" show localSettings;
 
 class PageSound {
-  factory PageSound(LocalSettings settings) {
+  PageSound() {
     unawaited(AudioSession.instance);
-    return PageSound.withPlayer(
-      settings,
-      AudioPlayer(
-        handleAudioSessionActivation: false,
-        handleInterruptions: false,
-        androidApplyAudioAttributes: false,
-        audioLoadConfiguration: const AudioLoadConfiguration(
-          darwinLoadControl: DarwinLoadControl(
-            automaticallyWaitsToMinimizeStalling: false,
-          ),
+    _player = AudioPlayer(
+      handleAudioSessionActivation: false,
+      handleInterruptions: false,
+      androidApplyAudioAttributes: false,
+      audioLoadConfiguration: const AudioLoadConfiguration(
+        darwinLoadControl: DarwinLoadControl(
+          automaticallyWaitsToMinimizeStalling: false,
         ),
       ),
-      android: Platform.isAndroid ? AndroidAudioManager() : null,
-      ios: Platform.isIOS ? AVAudioSession() : null,
     );
+    _loaded = _load();
   }
 
-  PageSound.withPlayer(
-    this._settings,
-    this._player, {
-    AndroidAudioManager? android,
-    AVAudioSession? ios,
-  }) : _android = android,
-       _ios = ios {
-    loaded = _load();
-  }
-
-  final LocalSettings _settings;
-  final AudioPlayer _player;
-  final AndroidAudioManager? _android;
-  final AVAudioSession? _ios;
+  late final AudioPlayer _player;
+  late final _android = Platform.isAndroid ? AndroidAudioManager() : null;
+  late final _ios = Platform.isIOS ? AVAudioSession() : null;
   final _log = Logger("PageSound");
-  late final Future<void> loaded;
+  late final Future<void> _loaded;
   Future<void> Function(bool played)? _restore;
   bool _ready = false;
   bool _closed = false;
@@ -80,7 +65,7 @@ class PageSound {
   }
 
   Future<void> play() async {
-    if (!_ready || _closed || !_settings.photobookPageSound) return;
+    if (!_ready || _closed || !localSettings.photobookPageSound) return;
     try {
       if (_android != null &&
           await _android.getRingerMode() != AndroidRingerMode.normal) {
@@ -90,7 +75,7 @@ class PageSound {
           await _ios.category != AVAudioSessionCategory.ambient) {
         return;
       }
-      if (_closed || !_settings.photobookPageSound) return;
+      if (_closed || !localSettings.photobookPageSound) return;
       if (_player.playing) {
         await _player.seek(Duration.zero);
       } else {
@@ -103,7 +88,7 @@ class PageSound {
 
   Future<void> dispose() async {
     _closed = true;
-    await loaded;
+    await _loaded;
     try {
       final played = _player.playing;
       await _player.dispose().whenComplete(() => _restore?.call(played));

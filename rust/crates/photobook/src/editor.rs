@@ -103,7 +103,6 @@ impl Slot {
     fn rotate(&mut self, aspect: Option<f32>, frame: f32) {
         let crop = self.crop;
         let ratio = self.oriented(aspect.unwrap_or(1.));
-        // Translate frame offsets to fractions of the covered photo before turning.
         let size = |r: f32| ((r / frame).max(1.), (frame / r).max(1.));
         let (w, h) = size(ratio);
         let (turned_w, turned_h) = size(1. / ratio);
@@ -266,11 +265,6 @@ pub enum Edit {
         slot: usize,
     },
     Spread,
-    Insert {
-        after: bool,
-        count: usize,
-    },
-    Delete,
     PhotoCaptions {
         captions: std::collections::HashMap<String, String>,
     },
@@ -306,15 +300,6 @@ pub enum Edit {
 }
 
 impl Book {
-    pub fn from_album<'a>(
-        files: impl IntoIterator<Item = crate::album::AlbumFile<'a>>,
-        cover_id: Option<i64>,
-        title: &str,
-    ) -> Result<Self> {
-        let photos: Vec<_> = files.into_iter().filter_map(|file| file.photo()).collect();
-        Self::from_photos(&photos, cover_id, title)
-    }
-
     fn from_photos(photos: &[Photo], cover_id: Option<i64>, title: &str) -> Result<Self> {
         let mut indices = layout::selected_indices(photos);
         if indices.is_empty() {
@@ -402,37 +387,6 @@ impl Book {
         Ok(())
     }
 
-    fn align(&mut self, focus: &mut usize, deleting: bool) {
-        let mut i = 0;
-        while i < self.pages.len() {
-            if self.pages[i].spread {
-                if i % 2 == 1 {
-                    self.pages.insert(i, Page::default());
-                    if *focus >= i {
-                        *focus += 1
-                    }
-                    i += 1;
-                }
-                i += 2;
-            } else {
-                i += 1;
-            }
-        }
-        if self.pages.len() % 2 == 1 {
-            let end = self.pages.len() - 1;
-            let start = self.pages.iter().rposition(|p| p.spread).unwrap_or(0) + 1;
-            if let Some(index) = (start..end).find(|&i| deleting && self.pages[i].blank()) {
-                self.pages.remove(index);
-                if *focus > index {
-                    *focus -= 1;
-                }
-            } else {
-                self.pages.insert(end, Page::default());
-            }
-        }
-        *focus = (*focus).min(self.pages.len() - 1);
-    }
-
     fn sync_spread(&mut self, i: usize) {
         if self.pages[i].spread {
             self.pages[i ^ 1].slots = self.pages[i].slots.clone();
@@ -443,7 +397,6 @@ impl Book {
         let last = self.pages.len() - 1;
         let mut focus = i;
         let page = self.pages.get_mut(i).ok_or(Error::Page)?;
-        let (start, end) = if page.spread { (i & !1, i | 1) } else { (i, i) };
         match cmd {
             Edit::Title { title } => {
                 if spine_title(&title) != Some(title.as_str()) {
@@ -558,7 +511,7 @@ impl Book {
                 };
             }
             Edit::ResizeMonth { change } => focus = self.resize_month(source, i, change)?,
-            Edit::MoveSpread { .. } | Edit::Insert { .. } | Edit::Delete if self.year.is_some() => {
+            Edit::MoveSpread { .. } if self.year.is_some() => {
                 return Err(Error::Page);
             }
             Edit::MoveSpread { to } => focus = self.move_spread(i, to)?,
@@ -588,7 +541,7 @@ impl Book {
             }
             Edit::Spread => {
                 if page.spread {
-                    for p in &mut self.pages[start..=end] {
+                    for p in &mut self.pages[i & !1..=i | 1] {
                         if !p.source {
                             p.slots.clear();
                             p.layout.clear();
@@ -614,28 +567,6 @@ impl Book {
                         p.slots = vec![slot.clone()];
                     }
                 }
-            }
-            Edit::Insert { after, count } => {
-                if count == 0 || count > MAX_PAGES - self.pages.len() {
-                    return Err(Error::Limit);
-                }
-                focus = if after { end + 1 } else { start }.clamp(1, last);
-                self.pages
-                    .splice(focus..focus, (0..count).map(|_| Page::default()));
-                self.align(&mut focus, false);
-            }
-            Edit::Delete => {
-                if start == 0 || end == last {
-                    return Err(Error::Cover);
-                }
-                if last < MIN_PAGES
-                    || (page.blank()
-                        && self.pages[1..last].iter().filter(|p| p.blank()).count() == 1)
-                {
-                    return Err(Error::Required);
-                }
-                self.pages.drain(start..=end);
-                self.align(&mut focus, true);
             }
             Edit::PhotoCaptions { captions } => {
                 for page in &mut self.pages[1..last] {
@@ -677,16 +608,6 @@ struct Source {
     initial: Option<Book>,
 }
 
-impl Source {
-    fn from_book(book: &Book) -> Self {
-        Self {
-            year: None,
-            photos: book.photos.clone(),
-            initial: Some(book.clone()),
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct Editor {
     source: Source,
@@ -716,14 +637,6 @@ impl Editor {
         self.book.as_ref()
     }
 
-    pub fn open(&mut self, book: Book) -> Result<Snapshot<'_>> {
-        self.resume(Draft { book, focus: 0 })
-    }
-
-    pub fn resume(&mut self, draft: Draft) -> Result<Snapshot<'_>> {
-        self.load(Source::from_book(&draft.book), draft)
-    }
-
     pub fn open_album<'a>(
         &mut self,
         files: impl IntoIterator<Item = crate::album::AlbumFile<'a>>,
@@ -744,13 +657,6 @@ impl Editor {
         let initial = (!photos.is_empty())
             .then(|| Book::from_photos(&photos, cover_id, title))
             .transpose()?;
-        let draft = match draft {
-            Some(draft) => draft,
-            None => Draft {
-                book: initial.clone().ok_or(Error::Photo)?,
-                focus: 0,
-            },
-        };
         self.load(
             Source {
                 year: None,
@@ -761,8 +667,11 @@ impl Editor {
         )
     }
 
-    fn load(&mut self, source: Source, draft: Draft) -> Result<Snapshot<'_>> {
-        let Draft { mut book, focus } = draft;
+    fn load(&mut self, source: Source, draft: Option<Draft>) -> Result<Snapshot<'_>> {
+        let (mut book, focus) = match draft {
+            Some(draft) => (draft.book, draft.focus),
+            None => (source.initial.clone().ok_or(Error::Photo)?, 0),
+        };
         if book.photos.iter().any(|p| p.id.parse::<i64>().is_err()) {
             return Err(Error::Photo);
         }
@@ -834,13 +743,9 @@ impl Editor {
             );
         let focus = next.apply(&self.source, i, cmd)?;
         if manual {
-            for (before, after) in current
-                .pages
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .zip(next.pages.as_chunks_mut::<2>().0)
-            {
+            let before = current.pages.as_chunks::<2>().0;
+            let after = next.pages.as_chunks_mut::<2>().0;
+            for (before, after) in before.iter().zip(after) {
                 after[0].automatic = before[0].automatic;
                 if before != after && before[0].automatic.is_some() {
                     after[0].automatic = Some(false);
@@ -875,20 +780,25 @@ impl Editor {
 }
 
 #[cfg(test)]
+fn test_editor() -> Editor {
+    let files = [(3, 2000), (2, 1000), (4, 3000), (1, 1000), (5, 4000)]
+        .into_iter()
+        .map(|(id, time)| crate::album::AlbumFile {
+            id,
+            name: "lake.jpg",
+            created_at_micros: time,
+            ..Default::default()
+        });
+    let mut editor = Editor::default();
+    editor
+        .open_album(files, Some(3), "Alps 🏔", &[], None)
+        .unwrap();
+    editor
+}
+
+#[cfg(test)]
 pub(crate) fn test_book() -> Book {
-    Book::from_album(
-        [(3, 2000), (2, 1000), (4, 3000), (1, 1000), (5, 4000)]
-            .into_iter()
-            .map(|(id, time)| crate::album::AlbumFile {
-                id,
-                name: "lake.jpg",
-                created_at_micros: time,
-                ..Default::default()
-            }),
-        Some(3),
-        "Alps 🏔",
-    )
-    .unwrap()
+    test_editor().book.unwrap()
 }
 
 #[cfg(test)]
@@ -909,39 +819,25 @@ mod tests {
     }
 
     #[test]
-    fn rebuilding_preserves_the_cover_and_opening_order() {
-        let mut book = test_book();
-        let original = book.clone();
-        book.apply(&Source::from_book(&book), 2, Edit::Remove { slot: 0 })
-            .unwrap();
-        book.apply(&Source::from_book(&book), 2, Edit::Regroup)
-            .unwrap();
-        assert_eq!(book, original);
-    }
-
-    #[test]
     fn titles_follow_the_spine_until_edited_on_the_cover() {
-        let mut book = test_book();
+        let mut editor = test_editor();
         let rename = |title: &str| Edit::Title {
             title: title.into(),
         };
-        book.apply(&Source::from_book(&book), 1, rename("Lisbon"))
+        let view = editor.edit(1, rename("Lisbon")).unwrap();
+        assert_eq!(view.book.pages[0].top, "Lisbon");
+        editor
+            .edit(
+                0,
+                Edit::Captions {
+                    top: "Portugal".into(),
+                    bottom: String::new(),
+                    center: String::new(),
+                },
+            )
             .unwrap();
-        assert_eq!(book.pages[0].top, "Lisbon");
-        book.apply(
-            &Source::from_book(&book),
-            0,
-            Edit::Captions {
-                top: "Portugal".into(),
-                bottom: String::new(),
-                center: String::new(),
-            },
-        )
-        .unwrap();
-        book.apply(&Source::from_book(&book), 2, rename("Lisbon 2024"))
-            .unwrap();
-        book.apply(&Source::from_book(&book), 0, Edit::Regroup)
-            .unwrap();
+        editor.edit(2, rename("Lisbon 2024")).unwrap();
+        let book = editor.edit(0, Edit::Regroup).unwrap().book;
         assert_eq!(book.title, "Lisbon 2024");
         assert_eq!(book.pages[0].top, "Portugal");
     }
@@ -990,33 +886,27 @@ mod tests {
 
     #[test]
     fn photo_captions_skip_covers_manual_text_and_spreads() {
-        let mut book = test_book();
-        book.pages[1].bottom = "Mine".into();
-        book.apply(&Source::from_book(&book), 3, Edit::Remove { slot: 0 })
-            .unwrap();
-        book.apply(&Source::from_book(&book), 2, Edit::Spread)
-            .unwrap();
+        let mut editor = test_editor();
+        editor.book.as_mut().unwrap().pages[1].bottom = "Mine".into();
+        editor.edit(3, Edit::Remove { slot: 0 }).unwrap();
+        let book = editor.edit(2, Edit::Spread).unwrap().book;
         let captions = book
             .photos
             .iter()
             .map(|p| (p.id.clone(), "A\n day".into()))
             .collect();
-        book.apply(
-            &Source::from_book(&book),
-            0,
-            Edit::PhotoCaptions { captions },
-        )
-        .unwrap();
+        let book = editor
+            .edit(0, Edit::PhotoCaptions { captions })
+            .unwrap()
+            .book;
         let text = book.pages[..5].iter().map(|p| p.bottom.as_str());
         assert!(text.eq(["", "Mine", "", "", "A day"]));
     }
 
     #[test]
-    fn editing_the_right_half_survives_realignment_and_undo() {
-        let mut book = test_book();
-        book.pages[3].top = "Caption".into();
-        let mut editor = Editor::default();
-        editor.open(book).unwrap();
+    fn editing_the_right_half_survives_spread_insertion_and_undo() {
+        let mut editor = test_editor();
+        editor.book.as_mut().unwrap().pages[3].top = "Caption".into();
         editor.edit(3, Edit::Remove { slot: 0 }).unwrap();
         editor
             .edit(
@@ -1034,15 +924,7 @@ mod tests {
             y: 0.,
         };
         editor.edit(3, Edit::Crop { slot: 0, crop }).unwrap();
-        editor
-            .edit(
-                1,
-                Edit::Insert {
-                    after: true,
-                    count: 1,
-                },
-            )
-            .unwrap();
+        editor.edit(1, Edit::InsertSpread).unwrap();
         let split = editor.edit(5, Edit::Spread).unwrap();
         let slot = &split.book.pages[4].slots[0];
         assert_eq!((slot.rotation, slot.crop), (90, crop));

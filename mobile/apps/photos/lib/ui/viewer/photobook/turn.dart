@@ -78,13 +78,13 @@ class _Mesh {
   }
 }
 
-class BookZoom {
-  const BookZoom([this.scale = 1, this.offset = Offset.zero]);
+class _BookZoom {
+  const _BookZoom([this.scale = 1, this.offset = Offset.zero]);
 
   final double scale;
   final Offset offset;
 
-  BookZoom move(
+  _BookZoom move(
     Size viewport,
     Size book,
     Offset from,
@@ -95,7 +95,10 @@ class BookZoom {
     final pan = to + (offset - from) * (next / scale);
     final dx = math.max(0.0, (book.width * next - viewport.width) / 2);
     final dy = math.max(0.0, (book.height * next - viewport.height) / 2);
-    return BookZoom(next, Offset(pan.dx.clamp(-dx, dx), pan.dy.clamp(-dy, dy)));
+    return _BookZoom(
+      next,
+      Offset(pan.dx.clamp(-dx, dx), pan.dy.clamp(-dy, dy)),
+    );
   }
 }
 
@@ -105,7 +108,7 @@ class TurnController extends ChangeNotifier {
     TickerProvider vsync,
     this.onSelect,
     this.onTap, {
-    this.onTurn,
+    required this.onTurn,
   }) {
     ticker = vsync.createTicker(_tick);
     bookOpacity = AnimationController(
@@ -123,7 +126,7 @@ class TurnController extends ChangeNotifier {
   final stageKey = GlobalKey();
   final ValueChanged<int> onSelect;
   final ValueChanged<int> onTap;
-  final VoidCallback? onTurn;
+  final VoidCallback onTurn;
   final mesh = _Mesh();
   final fold = pageFold.createShader(const Rect.fromLTWH(0, 0, 1, 1));
   final shadow = ui.Gradient.linear(Offset.zero, const Offset(1, 0), const [
@@ -181,8 +184,9 @@ class TurnController extends ChangeNotifier {
   }
 
   final _touches = <int, Offset>{};
-  late ({BookZoom zoom, Offset focus, double span}) _pinch;
-  BookZoom magnification = const BookZoom();
+  late ({_BookZoom zoom, Offset focus, double span}) _pinch;
+  _BookZoom _magnification = const _BookZoom();
+  bool get isZoomed => _magnification.scale > 1;
   ({double scale, int? spread})? _settling;
   Size _viewport = Size.zero;
   double _pixelRatio = 1;
@@ -200,14 +204,14 @@ class TurnController extends ChangeNotifier {
     if (_settling != null) ticker.stop();
     _settling = null;
     _touches.clear();
-    if (magnification.scale == 1) return;
-    magnification = const BookZoom();
+    if (_magnification.scale == 1) return;
+    _magnification = const _BookZoom();
     deck.highResolution = false;
     if (repaint) notifyListeners();
   }
 
   void settleZoom({int? thenTurnTo}) {
-    if (_reduced || magnification.scale == 1) {
+    if (_reduced || _magnification.scale == 1) {
       resetZoom();
       if (thenTurnTo != null) _animate(thenTurnTo, 0);
       return;
@@ -215,7 +219,7 @@ class TurnController extends ChangeNotifier {
     _pointer = null;
     _touches.clear();
     _settling = (
-      scale: _settling?.scale ?? magnification.scale,
+      scale: _settling?.scale ?? _magnification.scale,
       spread: thenTurnTo,
     );
     if (!ticker.isActive) ticker.start();
@@ -223,23 +227,23 @@ class TurnController extends ChangeNotifier {
 
   void _startPinch() {
     final a = _touches.values.first, b = _touches.values.last;
-    _pinch = (zoom: magnification, focus: (a + b) / 2, span: (a - b).distance);
+    _pinch = (zoom: _magnification, focus: (a + b) / 2, span: (a - b).distance);
   }
 
-  void _magnify(BookZoom start, Offset before, Offset after, double factor) {
+  void _magnify(_BookZoom start, Offset before, Offset after, double factor) {
     final width = widthAt(_viewport, coverShift);
     final book = Size(width * (2 - coverShift.abs()), width);
     final origin = _viewport.center(Offset.zero);
-    magnification = start.move(
+    _magnification = start.move(
       _viewport,
       book,
       before - origin,
       after - origin,
       factor,
     );
-    if (magnification.scale == 1) {
+    if (_magnification.scale == 1) {
       deck.highResolution = false;
-    } else if (width * magnification.scale * _pixelRatio > 1440) {
+    } else if (width * _magnification.scale * _pixelRatio > 1440) {
       deck.highResolution = true;
     }
     notifyListeners();
@@ -278,18 +282,18 @@ class TurnController extends ChangeNotifier {
     final stage = stageKey.currentContext!.findRenderObject()! as RenderBox;
     final origin = stage.localToGlobal(Offset.zero);
     return (
-      page: pageRect(page, stage.size).shift(origin),
-      clip: magnification.scale > 1 ? origin & stage.size : null,
+      page: _pageRect(page, stage.size).shift(origin),
+      clip: isZoomed ? origin & stage.size : null,
     );
   }
 
-  Rect pageRect(int page, Size size) {
+  Rect _pageRect(int page, Size size) {
     final spread = deck.doc.spread(page);
     final cover = spread == 0 || spread == last;
-    final width = widthAt(size, cover ? 1 : 0) * magnification.scale;
+    final width = widthAt(size, cover ? 1 : 0) * _magnification.scale;
     final offset = cover ? 0.0 : (page.isEven ? -.5 : .5) * width;
     return Rect.fromCenter(
-      center: size.center(magnification.offset) + Offset(offset, 0),
+      center: size.center(_magnification.offset) + Offset(offset, 0),
       width: width,
       height: width,
     );
@@ -326,7 +330,7 @@ class TurnController extends ChangeNotifier {
       onSelect(deck.doc.pageAt(target.value));
     } else {
       ticker.start();
-      if (!cancelled && previous != target.value) onTurn?.call();
+      if (!cancelled && previous != target.value) onTurn();
     }
   }
 
@@ -343,10 +347,10 @@ class TurnController extends ChangeNotifier {
           Curves.easeOut.transform(t),
         )!;
         _magnify(
-          magnification,
+          _magnification,
           _viewport.center(Offset.zero),
           _viewport.center(Offset.zero),
-          scale / magnification.scale,
+          scale / _magnification.scale,
         );
       }
       return;
@@ -425,9 +429,9 @@ class TurnController extends ChangeNotifier {
         );
         return;
       }
-      if (magnification.scale > 1 || _pointer == null) {
+      if (isZoomed || _pointer == null) {
         if ((point - _down).distance >= 7) _pointer = null;
-        _magnify(magnification, previous, point, 1);
+        _magnify(_magnification, previous, point, 1);
         return;
       }
     }
@@ -446,9 +450,7 @@ class TurnController extends ChangeNotifier {
   void up(PointerEvent event, Size size) {
     if (_touches.remove(event.pointer) != null && _pointer == null) {
       if (_touches.length == 2) _startPinch();
-      if (_touches.isEmpty &&
-          magnification.scale > 1 &&
-          magnification.scale < 1.1) {
+      if (_touches.isEmpty && isZoomed && _magnification.scale < 1.1) {
         settleZoom();
       }
       return;
@@ -457,7 +459,7 @@ class TurnController extends ChangeNotifier {
     _pointer = null;
     if (position == _start) position = _drag;
     if (event is PointerCancelEvent) {
-      if (magnification.scale > 1) return;
+      if (isZoomed) return;
       return _animate(position.round(), 0, cancelled: true);
     }
     final point = event.localPosition;
@@ -466,7 +468,7 @@ class TurnController extends ChangeNotifier {
       final right = point.dx >= size.width / 2;
       if (_start == page) {
         for (final i in deck.doc.visible(page)) {
-          if (pageRect(i, size).contains(point)) {
+          if (_pageRect(i, size).contains(point)) {
             jump(page);
             onTap(i);
             return;
@@ -481,7 +483,7 @@ class TurnController extends ChangeNotifier {
         0,
       );
     }
-    if (magnification.scale > 1) return;
+    if (isZoomed) return;
     final speed =
         -_tracker!.getVelocity().pixelsPerSecond.dx / (1.58 * edge(size));
     _animate((_drag + speed.clamp(-3.0, 3.0) * .16).round(), speed);
@@ -501,7 +503,7 @@ class TurnController extends ChangeNotifier {
 }
 
 class OpenBook extends StatelessWidget {
-  const OpenBook(this.turn, {this.landscape = false, super.key});
+  const OpenBook(this.turn, {required this.landscape, super.key});
   final bool landscape;
   final TurnController turn;
   @override
@@ -551,11 +553,11 @@ class _BookPainter extends CustomPainter {
     final p = pos - left;
     final shift = turn.coverShift;
     final width = turn.widthAt(size, shift);
-    final center = size.center(turn.magnification.offset);
+    final center = size.center(turn._magnification.offset);
     canvas.save();
-    if (turn.magnification.scale > 1) canvas.clipRect(Offset.zero & size);
+    if (turn.isZoomed) canvas.clipRect(Offset.zero & size);
     canvas.translate(center.dx, center.dy);
-    canvas.scale(turn.magnification.scale);
+    canvas.scale(turn._magnification.scale);
     canvas.translate(shift * width * .5, -width / 2);
     if (left > 0 && p < 1) stationary(canvas, 2 * left - 1, true, p, width);
     if (left < turn.last - 1 && p > 0) {

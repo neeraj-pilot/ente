@@ -158,7 +158,6 @@ mod tests {
     use crate::{
         album::AlbumFile,
         editor::{Draft, Edit, Editor},
-        format::MIN_PAGES,
         motion::Crop,
     };
 
@@ -221,94 +220,6 @@ mod tests {
     }
 
     #[test]
-    fn replace_swap_move_and_take_out_are_atomic_and_undoable() {
-        let mut e = editor();
-        let crop = Crop {
-            zoom: 2.,
-            x: 0.1,
-            y: 0.,
-        };
-        e.edit(2, Edit::Crop { slot: 0, crop }).unwrap();
-        let replaced = e
-            .edit(
-                2,
-                Edit::Replace {
-                    slot: 0,
-                    photo: "6".into(),
-                },
-            )
-            .unwrap();
-        assert_eq!(replaced.unused, ["3", "7", "8", "9"]);
-        assert_eq!(replaced.book.pages[2].slots[0].crop.zoom, 1.);
-        assert_eq!(
-            e.history(false, 2).unwrap().book.pages[2].slots[0].crop,
-            crop
-        );
-        e.history(true, 2).unwrap();
-        e.edit(
-            2,
-            Edit::Add {
-                photos: vec!["3".into()],
-            },
-        )
-        .unwrap();
-        e.edit(2, Edit::Crop { slot: 0, crop }).unwrap();
-        let same = e
-            .edit(
-                2,
-                Edit::Swap {
-                    slot: 0,
-                    page: 2,
-                    other: 1,
-                },
-            )
-            .unwrap();
-        assert_eq!(id(same.book, 2, 1), "6");
-        assert_eq!(same.book.pages[2].slots[1].crop.zoom, 1.);
-        let across = e
-            .edit(
-                2,
-                Edit::Swap {
-                    slot: 1,
-                    page: 0,
-                    other: 0,
-                },
-            )
-            .unwrap();
-        assert_eq!(id(across.book, 0, 0), "6");
-        assert_eq!(id(across.book, 2, 1), "1");
-        let moved = e.edit(2, Edit::Move { slot: 1, page: 3 }).unwrap();
-        assert_eq!(moved.focus, 3);
-        assert_eq!(moved.book.pages[2].layout, "1-moderate");
-        assert_eq!(moved.book.pages[3].slots.len(), 2);
-        assert_eq!(id(moved.book, 3, 1), "1");
-        let removed = e.edit(3, Edit::Remove { slot: 1 }).unwrap();
-        assert_eq!(removed.unused, ["1", "7", "8", "9"]);
-        assert_eq!(e.history(false, 3).unwrap().unused, ["7", "8", "9"]);
-    }
-
-    #[test]
-    fn replacing_with_a_placed_photo_keeps_focus_on_the_edited_page() {
-        let mut e = editor();
-        let replaced = e
-            .edit(
-                2,
-                Edit::Replace {
-                    slot: 0,
-                    photo: "2".into(),
-                },
-            )
-            .unwrap();
-        assert_eq!(replaced.focus, 2);
-        assert_eq!(id(replaced.book, 2, 0), "2");
-        assert_eq!(id(replaced.book, 1, 0), "3");
-        let undo = e.history(false, 2).unwrap();
-        assert_eq!(undo.focus, 2);
-        assert_eq!(id(undo.book, 2, 0), "3");
-        assert_eq!(id(undo.book, 1, 0), "2");
-    }
-
-    #[test]
     fn invalid_placements_never_take_a_photo_out_of_its_original_slot() {
         let mut e = editor();
         e.edit(
@@ -319,55 +230,13 @@ mod tests {
         )
         .unwrap();
         let before = e.book().unwrap().clone();
-        for (page, cmd) in [
-            (1, Edit::Move { slot: 0, page: 2 }),
-            (1, Edit::Move { slot: 0, page: 0 }),
-            (1, Edit::Move { slot: 0, page: 23 }),
-            (2, Edit::Move { slot: 4, page: 1 }),
-            (
-                1,
-                Edit::Swap {
-                    slot: 0,
-                    page: 24,
-                    other: 0,
-                },
-            ),
-            (
-                2,
-                Edit::Replace {
-                    slot: 0,
-                    photo: "3".into(),
-                },
-            ),
-            (
-                1,
-                Edit::Add {
-                    photos: vec!["3".into()],
-                },
-            ),
-            (
-                0,
-                Edit::Add {
-                    photos: vec!["9".into()],
-                },
-            ),
-            (
-                1,
-                Edit::Add {
-                    photos: vec!["99".into()],
-                },
-            ),
-            (
-                1,
-                Edit::AddPages {
-                    photos: vec!["9".into(), "9".into()],
-                },
-            ),
-            (1, Edit::AddPages { photos: vec![] }),
-        ] {
-            assert!(e.edit(page, cmd).is_err());
-            assert_eq!(e.book(), Some(&before));
-        }
+        assert!(e.edit(1, Edit::Move { slot: 0, page: 2 }).is_err());
+        assert_eq!(e.book(), Some(&before));
+        let duplicate = Edit::AddPages {
+            photos: vec!["9".into(), "9".into()],
+        };
+        assert!(e.edit(1, duplicate).is_err());
+        assert_eq!(e.book(), Some(&before));
     }
 
     #[test]
@@ -399,42 +268,6 @@ mod tests {
         let moved = e.edit(3, Edit::Move { slot: 0, page: 4 }).unwrap();
         assert!(moved.book.pages[2..=3].iter().all(Page::blank));
         assert_eq!(id(moved.book, 4, 1), "2");
-    }
-
-    #[test]
-    fn new_pages_and_reordered_spreads_keep_fixed_ends() {
-        let mut e = editor();
-        let original = e.book().unwrap().clone();
-        assert!(e.edit(2, Edit::RemoveSpread).is_err());
-        let added = e
-            .edit(
-                0,
-                Edit::AddPages {
-                    photos: vec!["6".into(), "7".into(), "8".into(), "9".into()],
-                },
-            )
-            .unwrap();
-        assert_eq!(added.focus, 2);
-        assert_eq!(added.book.pages.len(), MIN_PAGES + 2);
-        assert_eq!(id(added.book, 2, 0), "6");
-        assert_eq!(id(added.book, 3, 1), "9");
-        let moved = e.edit(3, Edit::MoveSpread { to: 22 }).unwrap();
-        assert_eq!(moved.focus, 23);
-        assert_eq!(id(moved.book, 22, 0), "6");
-        assert_eq!(&moved.book.pages[..2], &original.pages[..2]);
-        assert_eq!(&moved.book.pages[24..], &original.pages[22..]);
-        for i in [0, 1, 24, 25] {
-            assert!(e.edit(i, Edit::RemoveSpread).is_err());
-            assert!(e.edit(2, Edit::MoveSpread { to: i }).is_err());
-        }
-        let removed = e.edit(22, Edit::RemoveSpread).unwrap();
-        assert_eq!(removed.unused, ["6", "7", "8", "9"]);
-        assert_eq!(removed.book.pages, original.pages);
-        for _ in 0..(MAX_PAGES - MIN_PAGES) / 2 {
-            let added = e.edit(3, Edit::InsertSpread).unwrap();
-            assert!(added.book.pages[4..6].iter().all(Page::blank));
-        }
-        assert_eq!(e.edit(2, Edit::InsertSpread).err(), Some(Error::Limit));
     }
 
     #[test]

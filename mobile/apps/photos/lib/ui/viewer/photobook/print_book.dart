@@ -65,13 +65,14 @@ String? _jobLabel(BookOrder order, StringsLocalizations s) {
 
 Future<PrintTarget?> showPrintBook(
   BuildContext context,
-  BookOrder order,
-) async {
-  order.sheetOpen = true;
+  BookOrder order, {
+  required bool export,
+}) async {
+  order.openSheet(export: export);
   try {
     return await showEditorSheet<PrintTarget>(
       context: context,
-      builder: (_) => PrintBook(order),
+      builder: (_) => _printSheet(order),
     );
   } finally {
     order.closeSheet();
@@ -79,7 +80,7 @@ Future<PrintTarget?> showPrintBook(
 }
 
 class OrderBar extends StatelessWidget {
-  const OrderBar(this.order, this.onTap, {this.rail = false, super.key});
+  const OrderBar(this.order, this.onTap, {required this.rail, super.key});
 
   final BookOrder order;
   final VoidCallback? onTap;
@@ -91,110 +92,84 @@ class OrderBar extends StatelessWidget {
       : 112;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: order,
-    builder: (context, _) {
-      final colors = context.componentColors;
-      final s = context.strings;
-      final count = order.book.pages.length;
-      final price = Column(
-        crossAxisAlignment: rail
-            ? CrossAxisAlignment.center
-            : CrossAxisAlignment.start,
+  Widget build(BuildContext context) {
+    final colors = context.componentColors;
+    final s = context.strings;
+    final count = order.book.pages.length;
+    final price = Column(
+      crossAxisAlignment: rail
+          ? CrossAxisAlignment.center
+          : CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          rail ? order.amount : s.photobookPrice(amount: order.amount),
+          style: TextStyles.large.copyWith(color: colors.textBase),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          rail
+              ? s.photobookDeliveryDetails(count: count)
+              : s.photobookPrintDetails(count: count),
+          textAlign: rail ? TextAlign.center : TextAlign.start,
+          style: TextStyles.mini.copyWith(color: colors.textLight),
+        ),
+      ],
+    );
+    final button = ButtonComponent(
+      label: _jobLabel(order, s) ?? s.photobookOrder,
+      onTap: onTap,
+      isDisabled: onTap == null,
+      shouldSurfaceExecutionStates: false,
+    );
+    if (rail) {
+      return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            rail ? order.amount : s.photobookPrice(amount: order.amount),
-            style: TextStyles.large.copyWith(color: colors.textBase),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            rail
-                ? s.photobookDeliveryDetails(count: count)
-                : s.photobookPrintDetails(count: count),
-            textAlign: rail ? TextAlign.center : TextAlign.start,
-            style: TextStyles.mini.copyWith(color: colors.textLight),
-          ),
+          price,
+          const SizedBox(height: Spacing.sm),
+          button,
         ],
       );
-      final button = ButtonComponent(
-        label: _jobLabel(order, s) ?? s.photobookOrder,
-        onTap: onTap,
-        isDisabled: onTap == null,
-        shouldSurfaceExecutionStates: false,
-      );
-      if (rail) {
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            price,
-            const SizedBox(height: Spacing.sm),
-            button,
-          ],
-        );
-      }
-      return EditorBar(
-        bottom: true,
-        child: Row(
-          children: [
-            Expanded(child: price),
-            const SizedBox(width: Spacing.sm),
-            SizedBox(width: buttonWidth, child: button),
-          ],
-        ),
-      );
-    },
-  );
+    }
+    return EditorBar(
+      bottom: true,
+      child: Row(
+        children: [
+          Expanded(child: price),
+          const SizedBox(width: Spacing.sm),
+          SizedBox(width: buttonWidth, child: button),
+        ],
+      ),
+    );
+  }
 }
 
-class PrintBook extends StatelessWidget {
-  const PrintBook(this.order, {super.key});
-  final BookOrder order;
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: order,
-    builder: (context, _) {
-      final s = context.strings;
-      final review = order.stage == PrintStage.review;
-      if (order.hasUnseenResult && ModalRoute.isCurrentOf(context) == true) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (context.mounted) order.markResultSeen();
-        });
-      }
-      return EditorSheet(
-        title: order.exporting
-            ? s.photobookExportPdf
-            : order.running && order.stage != PrintStage.sharing
-            ? s.photobookPreparing
-            : s.photobookOrderTitle,
-        content: review ? _Review(order) : _Preparation(order),
-        footer: MediaQuery.orientationOf(context) == Orientation.portrait
-            ? null
-            : review
-            ? _Payment(order)
-            : _PrintActions(order),
-      );
-    },
-  );
-}
-
-class _Cover extends StatelessWidget {
-  const _Cover(this.order, this.size);
-  final BookOrder order;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    decoration: const BoxDecoration(
-      color: Colors.white,
-      boxShadow: Shadows.soft,
-    ),
-    child: PageImage(order.deck, 0),
-  );
-}
+Widget _printSheet(BookOrder order) => ListenableBuilder(
+  listenable: order,
+  builder: (context, _) {
+    final s = context.strings;
+    final review = order.stage == PrintStage.review;
+    if (order.hasUnseenResult && ModalRoute.isCurrentOf(context) == true) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted) order.markResultSeen();
+      });
+    }
+    return EditorSheet(
+      title: order.exporting
+          ? s.photobookExportPdf
+          : order.running && order.stage != PrintStage.sharing
+          ? s.photobookPreparing
+          : s.photobookOrderTitle,
+      content: review ? _Review(order) : _Preparation(order),
+      footer: MediaQuery.orientationOf(context) == Orientation.portrait
+          ? null
+          : review
+          ? _Payment(order)
+          : _PrintActions(order),
+    );
+  },
+);
 
 class _Spine extends StatelessWidget {
   const _Spine(this.title);
@@ -307,10 +282,7 @@ class _Review extends StatelessWidget {
         child: Row(
           children: [
             if (order.delivery == Delivery.checking && trailing != null)
-              const SizedBox.square(
-                dimension: 24,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
+              const LoadingComponent()
             else
               Container(
                 width: 24,
@@ -529,7 +501,7 @@ class _Review extends StatelessWidget {
             ),
             child: Row(
               children: [
-                _Cover(order, 64),
+                pageThumbnail(order.deck, 0, 64),
                 const SizedBox(width: Spacing.md),
                 Expanded(
                   child: Column(
@@ -715,7 +687,7 @@ class _Preparation extends StatelessWidget {
                       backgroundColor: colors.strokeDark,
                     ),
                   ),
-                _Cover(order, wide ? 72 : 104),
+                pageThumbnail(order.deck, 0, wide ? 72 : 104),
               ],
             ),
           ),

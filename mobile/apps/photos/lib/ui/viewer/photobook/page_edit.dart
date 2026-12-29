@@ -21,8 +21,8 @@ class PageEdit extends StatefulWidget {
     required this.deck,
     required this.doc,
     required this.page,
-    this.initialSlot,
-    this.editingTitle = false,
+    required this.initialSlot,
+    required this.editingTitle,
     required this.progress,
     required this.bookPosition,
     required this.onClose,
@@ -68,6 +68,7 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
   bool closing = false;
   int get page => widget.page;
   Document get doc => widget.doc;
+  bool get typing => caption != null && !keyboardDismissed;
   bool get composing => cropping || caption != null || widget.editingTitle;
   String? get previewField => widget.editingTitle ? doc.titleField : caption;
 
@@ -77,9 +78,6 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     selected = widget.initialSlot;
     widget.progress.addStatusListener(_onZoom);
-    if (widget.editingTitle && widget.progress.value == 1) {
-      _startCaption("title");
-    }
   }
 
   @override
@@ -263,7 +261,7 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
 
   Widget _targets() => widget.editingTitle
       ? const SizedBox.shrink()
-      : PageTargets(
+      : _PageTargets(
           doc: doc,
           page: page,
           selected: selected,
@@ -404,11 +402,10 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
     ),
   );
 
-  Widget _photoBar(int slot, {bool inset = true}) {
+  Widget _photoBar(int slot) {
     final s = context.strings;
     return EditorBar(
       dark: true,
-      inset: inset,
       child: Row(
         children: [
           EditorTool(
@@ -458,7 +455,6 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
     final fields = doc.captionFields(page);
     return EditorBar(
       bottom: bottom,
-      inset: false,
       child: Row(
         children: [
           if (doc.room(page) > 0)
@@ -531,8 +527,7 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
             ),
           ),
         ),
-        if (editing && selected != null)
-          _fade(_photoBar(selected!, inset: false)),
+        if (editing && selected != null) _fade(_photoBar(selected!)),
         Expanded(
           child: layouts.isEmpty
               ? const SizedBox.shrink()
@@ -551,7 +546,6 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
 
   Widget _content(List<Json> layouts, bool wide) => LayoutBuilder(
     builder: (context, box) {
-      final typing = caption != null && !keyboardDismissed;
       final edge = wide && cropping
           ? box.maxHeight
           : typing || wide
@@ -572,9 +566,8 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
                 Offstage(
                   offstage: cropping && doc.isSpread(page),
                   child: PhotoMove(
-                    doc: doc,
+                    deck: widget.deck,
                     page: page,
-                    image: () => widget.deck.tile(page).value,
                     enabled: !composing,
                     onMoving: (active) => setState(() {
                       moving = active;
@@ -617,7 +610,12 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
                 height: 84,
                 child: selected == null
                     ? null
-                    : Center(child: _fade(_photoBar(selected!))),
+                    : Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: Spacing.lg,
+                        ),
+                        child: Center(child: _fade(_photoBar(selected!))),
+                      ),
               ),
             if (!wide && layouts.isNotEmpty)
               Offstage(offstage: composing || moving, child: _layouts(layouts)),
@@ -631,7 +629,6 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final layouts = doc.layoutsFor(page);
     final wide = MediaQuery.orientationOf(context) == Orientation.landscape;
-    final barVisible = caption != null && !keyboardDismissed;
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (popped, _) {
@@ -642,7 +639,7 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
           doc,
           page,
           layouts.isNotEmpty,
-          barVisible ? previewField : null,
+          typing ? previewField : null,
           text,
           safeBottom: wide ? MediaQuery.viewPaddingOf(context).bottom : null,
           cropping: cropping,
@@ -676,7 +673,7 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
           LayoutId(
             id: _Part.content,
             child: ClipRect(
-              clipBehavior: barVisible ? Clip.hardEdge : Clip.none,
+              clipBehavior: typing ? Clip.hardEdge : Clip.none,
               child: _content(layouts, wide),
             ),
           ),
@@ -693,7 +690,7 @@ class _PageEditState extends State<PageEdit> with WidgetsBindingObserver {
                 child: _fade(_tools(layouts)),
               ),
             ),
-          if (barVisible)
+          if (typing)
             LayoutId(
               id: _Part.caption,
               child: CaptionDock(
@@ -853,15 +850,14 @@ class _EditorLayout extends MultiChildLayoutDelegate {
       old.cropping != cropping;
 }
 
-class PageTargets extends StatelessWidget {
-  const PageTargets({
+class _PageTargets extends StatelessWidget {
+  const _PageTargets({
     required this.doc,
     required this.page,
     required this.selected,
     required this.onSelect,
     required this.onCaption,
     required this.caption,
-    super.key,
   });
 
   final Document doc;
@@ -942,7 +938,7 @@ class PageTargets extends StatelessWidget {
     final space = edge * margin / 100;
     if (wide && space < 20) return const SizedBox.shrink();
     final height = math.max(wide ? 44.0 : 32.0, space);
-    final empty = (doc.pages[page][field] as String).isEmpty;
+    final value = doc.pages[page][field] as String;
     final hint = center ? s.photobookAddText : s.photobookAddCaption;
     return Positioned(
       top: top || center ? 0 : null,
@@ -953,7 +949,7 @@ class PageTargets extends StatelessWidget {
       child: Semantics(
         container: true,
         button: true,
-        label: empty ? null : doc.pages[page][field] as String,
+        label: value.isEmpty ? null : value,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: () => onCaption(field),
@@ -963,7 +959,7 @@ class PageTargets extends StatelessWidget {
               bottom: wide && top ? height - space : 0,
             ),
             child: Center(
-              child: empty || margin == 0
+              child: value.isEmpty || margin == 0
                   ? Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
@@ -974,7 +970,7 @@ class PageTargets extends StatelessWidget {
                         borderRadius: BorderRadius.circular(Radii.sm),
                       ),
                       child: Text(
-                        empty ? hint : doc.pages[page][field] as String,
+                        value.isEmpty ? hint : value,
                         style: TextStyles.mini.copyWith(color: textLightLight),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,

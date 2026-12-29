@@ -2,7 +2,7 @@ import "dart:async";
 import "dart:io";
 
 import "package:material_ui/material_ui.dart";
-import "package:photos/settings/local_settings.dart";
+import "package:photos/service_locator.dart" show localSettings;
 import "package:photos/src/rust/api/photobook_api.dart";
 import "package:photos/ui/viewer/photobook/album_deck.dart";
 import "package:photos/ui/viewer/photobook/deck.dart";
@@ -55,16 +55,15 @@ enum PrintStage {
 typedef PrintTarget = ({int page, int? slot});
 
 class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
-  BookOrder(this.deck, this.settings) : book = deck.doc {
+  BookOrder(this.deck) : book = deck.doc {
     final region =
-        settings.photobookCountry ??
+        localSettings.photobookCountry ??
         WidgetsBinding.instance.platformDispatcher.locale.countryCode;
     country = deliveryCountries.contains(region) ? region : null;
     WidgetsBinding.instance.addObserver(this);
   }
 
   final AlbumDeck deck;
-  final LocalSettings settings;
   final Document book;
   late final checks = book.data["print_check"] as Json;
   late final empty = (checks["empty"] as List).cast<int>();
@@ -94,7 +93,7 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
   PrintTarget? unavailable;
   int page = 1;
   int percent = 0;
-  bool sheetOpen = false;
+  bool _sheetOpen = false;
   bool cancelling = false;
   bool copyFailed = false;
   bool exporting = false;
@@ -135,8 +134,6 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
     _ => 1,
   };
 
-  PrintSession createSession() => PrintSession(deck);
-
   void _discard() {
     final previous = _session;
     _session = null;
@@ -149,7 +146,7 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
 
   void chooseCountry(String code) {
     country = code;
-    unawaited(settings.setPhotobookCountry(code));
+    unawaited(localSettings.setPhotobookCountry(code));
     unawaited(checkDelivery());
   }
 
@@ -159,7 +156,7 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
     _discard();
     error = null;
     delivery = Delivery.checking;
-    final session = _session = createSession();
+    final session = _session = PrintSession(deck);
     notifyListeners();
     try {
       final available = await session.checkDelivery(value);
@@ -206,7 +203,7 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<bool> _canLaunch() async {
     bool allowed() =>
-        sheetOpen || (stage == PrintStage.opening && !deck.reading);
+        _sheetOpen || (stage == PrintStage.opening && !deck.reading);
     if (!allowed()) return false;
     await dismissLeavePrompt?.call();
     if (!cancelling &&
@@ -218,20 +215,23 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void markResultSeen() {
-    if (_closed || !sheetOpen || !hasUnseenResult) return;
+    if (_closed || !_sheetOpen || !hasUnseenResult) return;
     _resultSeen = true;
     notifyListeners();
   }
 
-  void closeSheet() {
-    sheetOpen = false;
-    if (exporting && !running && !hasUnseenResult) reset();
-  }
-
-  void show() {
-    if (stage == PrintStage.review && delivery != Delivery.checking) {
+  void openSheet({required bool export}) {
+    if (export) {
+      unawaited(exportPdf());
+    } else if (stage == PrintStage.review && delivery != Delivery.checking) {
       unawaited(checkDelivery());
     }
+    _sheetOpen = true;
+  }
+
+  void closeSheet() {
+    _sheetOpen = false;
+    if (exporting && !running && !hasUnseenResult) reset();
   }
 
   Future<void> exportPdf() {
@@ -274,7 +274,7 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> run() async {
     if (running || _closed) return;
     if (!exporting && !canOrder) return;
-    final session = _session ??= createSession();
+    final session = _session ??= PrintSession(deck);
     _resultSeen = false;
     error = null;
     unavailable = null;
@@ -335,7 +335,7 @@ class BookOrder extends ChangeNotifier with WidgetsBindingObserver {
 
   void _finish(PrintStage result) {
     unawaited(dismissLeavePrompt?.call());
-    if (_closed || cancelling || (exporting && !sheetOpen && _resultSeen)) {
+    if (_closed || cancelling || (exporting && !_sheetOpen && _resultSeen)) {
       cancelling = false;
       reset();
     } else {

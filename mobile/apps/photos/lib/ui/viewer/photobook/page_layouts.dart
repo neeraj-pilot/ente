@@ -17,7 +17,7 @@ class PageLayouts extends StatefulWidget {
     required this.page,
     required this.layouts,
     required this.onChoose,
-    this.grid = false,
+    required this.grid,
     super.key,
   });
 
